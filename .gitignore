@@ -1,0 +1,22 @@
+# secrets: the team key never leaves this PC
+server/teamkey.txt
+*.key
+.env
+
+# data and test folders (contain SOLIDWORKS files and server storage)
+server/data/
+test-project/
+test-bob/
+test-preview/
+test-remote/
+.solidsync/
+
+# downloaded tools and build output (rebuild with addin\build.cmd / package.cmd)
+tools/
+node_modules/
+addin/bin/
+addin/dist/
+*.exe
+*.dll
+*.zip
+addin/preview*.png

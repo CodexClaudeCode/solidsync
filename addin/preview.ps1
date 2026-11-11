@@ -1,0 +1,58 @@
+# Renders the SolidSync panel outside SOLIDWORKS with live server data and saves preview.png next to this script.
+# Usage: powershell -ExecutionPolicy Bypass -File preview.ps1 <serverUrl>    (key read from ..\server\teamkey.txt)
+param([string]$Url)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -Path (Join-Path $PSScriptRoot 'bin\SolidSync.Addin.dll')
+$key = (Get-Content (Join-Path $PSScriptRoot '..\server\teamkey.txt') -Raw).Trim()
+$dir = (New-Item -ItemType Directory -Force (Join-Path $PSScriptRoot '..\test-preview')).FullName
+function Cfg($user) { $c = New-Object SolidSync.Config; $c.ServerUrl = $Url; $c.TeamKey = $key; $c.UserName = $user; $c.ProjectId = 'demo'; $c.LocalFolder = $dir; $c }
+
+$bob = New-Object SolidSync.Api (Cfg 'Bob')
+$engine = New-Object SolidSync.SyncEngine (Cfg 'Preview')
+$engine.Start()
+Start-Sleep 4
+# Put the test assembly on the server (copy from the test folder; SOLIDWORKS isn't needed for the preview).
+$asm = Join-Path $PSScriptRoot '..\test-project\test-projectRobot.SLDASM'
+if ((Test-Path $asm) -and -not (Test-Path (Join-Path $dir 'test-projectRobot.SLDASM'))) {
+  Copy-Item $asm $dir; $engine.RequestUploadNew(); Start-Sleep 4
+}
+$null = $engine.TryLock((Join-Path $dir 'Axle.SLDPRT'))
+try { $null = $bob.Lock('Plate.SLDPRT', 0) } catch { }
+$null = $bob.Heartbeat()
+$engine.Note('Bob updated Axle.SLDPRT (v5)')
+$engine.Note('Bob started editing Plate.SLDPRT')
+$engine.RequestSync(); Start-Sleep 3
+
+$form = New-Object System.Windows.Forms.Form
+$form.FormBorderStyle = 'None'; $form.StartPosition = 'Manual'; $form.Location = New-Object System.Drawing.Point(40, 40)
+$form.ClientSize = New-Object System.Drawing.Size(340, 700); $form.TopMost = $true; $form.ShowInTaskbar = $false
+$ctl = [SolidSync.TaskPaneControl]::new([SolidSync.SwAddin]$null)
+$ctl.Dock = 'Fill'; $form.Controls.Add($ctl)
+# Stand-in for SOLIDWORKS' dependency lookup: the assembly uses Axle + Plate, plus a made-up part outside the project folder.
+$ctl.DependencyProvider = [Func[string, System.Collections.Generic.List[string]]] {
+  param($full)
+  $l = New-Object 'System.Collections.Generic.List[string]'
+  if ($full -like '*.SLDASM') { $l.Add((Join-Path $dir 'Axle.SLDPRT')); $l.Add('D:\Old parts\Spacer.SLDPRT') }
+  return ,$l
+}
+$form.Show(); [System.Windows.Forms.Application]::DoEvents()
+$ctl.RefreshFrom($engine); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400; [System.Windows.Forms.Application]::DoEvents()
+$r = $ctl.RectangleToScreen($ctl.ClientRectangle)
+$bmp = New-Object System.Drawing.Bitmap $r.Width, $r.Height
+$g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size)
+$out = Join-Path $PSScriptRoot 'preview.png'; $bmp.Save($out)
+# second shot: the "Other parts" tab
+function Find($c, $name) { foreach ($k in $c.Controls) { if ($k.GetType().Name -eq $name) { return $k }; $f = Find $k $name; if ($f) { return $f } } }
+$tabsCtl = Find $ctl 'GlassTabs'
+if ($tabsCtl) {
+  $tabsCtl.GetType().GetProperty('Selected').SetValue($tabsCtl, 1)
+  [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 300; [System.Windows.Forms.Application]::DoEvents()
+  $g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save((Join-Path $PSScriptRoot 'preview-2.png'))
+}
+$form.Close()
+
+try { $bob.Unlock('Plate.SLDPRT') } catch { }
+$engine.ReleaseWhenSynced((Join-Path $dir 'Axle.SLDPRT')); Start-Sleep 2
+$engine.Stop()
+"saved $out"
