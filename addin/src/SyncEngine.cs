@@ -25,6 +25,7 @@ namespace SolidSync
         public string Author;
         public string LockedBy;
         public long UpdatedAt; // ms since 1970, server time of the last save
+        public List<string> OpenBy = new List<string>(); // people who have it open in SOLIDWORKS right now
     }
 
     // Keeps <LocalFolder> in step with the server. All network/disk work runs on one worker thread,
@@ -55,6 +56,40 @@ namespace SolidSync
         public event Action Changed;           // fires on a background thread
         public Action<string, int, int, string> FileReplaced; // (full path, old version, new version, author) of a file we overwrote
         public volatile bool Paused;           // hold teammates' updates (uploads and locks still work)
+        public event Action<string, string, string> Alert;   // (type "nudge"|"lock.free", file path, who asked) for me; fires on a background thread
+        public Func<string, string> MetaProvider;            // project path -> change details (feature list JSON) captured when the file was saved
+        volatile List<string> openPaths = new List<string>();
+
+        // Tell the server which project files are open in SOLIDWORKS (shown to teammates as "who has it open").
+        public void SetOpen(List<string> rels)
+        {
+            var now = rels.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+            if (now.SequenceEqual(openPaths.OrderBy(x => x, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase)) return;
+            openPaths = rels.ToList();
+            wake.Set();
+        }
+
+        // "Ask to release": nudges whoever holds the lock; you're told when it frees up. Returns null on success, else a message.
+        public string Nudge(string rel)
+        {
+            try { api.Nudge(rel); Note("Asked the editor of " + rel + " to release it; you'll be told when it's free"); return null; }
+            catch (ApiException e) { return e.Message; }
+            catch (WebException e) { return "Can't reach the SolidSync server: " + e.Message; }
+        }
+
+        // Reads a version's change details, as returned by the history call (null if there are none or they can't be read).
+        public string DecodeMeta(object b64)
+        {
+            var s = b64 as string;
+            if (string.IsNullOrEmpty(s)) return null;
+            try
+            {
+                var bytes = Convert.FromBase64String(s);
+                if (vault != null) bytes = vault.Decrypt(bytes);
+                return System.Text.Encoding.UTF8.GetString(bytes);
+            }
+            catch (Exception) { return null; }
+        }
 
         public SyncEngine(Config cfg)
         {
@@ -140,7 +175,7 @@ namespace SolidSync
         {
             try
             {
-                api.Heartbeat();
+                api.Heartbeat(openPaths);
                 var includeNew = uploadNew;
                 uploadNew = false;
                 SyncNow(includeNew);
@@ -173,7 +208,14 @@ namespace SolidSync
             if (m.TryGetValue("online", out v) && v is IEnumerable)
                 lock (gate) online = ((IEnumerable)v).Cast<object>().Select(o => (string)o).ToList();
             var type = m.ContainsKey("type") ? (string)m["type"] : "";
-            if (type == "file.updated" || type == "lock.changed") wake.Set();
+            if (type == "file.updated" || type == "lock.changed" || type == "open.changed" || type == "lock.free") wake.Set();
+            if (type == "nudge" || type == "lock.free")
+            {
+                var to = m.ContainsKey("to") ? m["to"] as IEnumerable : null;
+                var h = Alert;
+                if (to != null && h != null && to.Cast<object>().Any(o => (string)o == Cfg.UserName))
+                    h(type, m.ContainsKey("path") ? (string)m["path"] : "", m.ContainsKey("from") ? m["from"] as string : null);
+            }
             RaiseChanged();
         }
 
@@ -206,6 +248,7 @@ namespace SolidSync
                     Author = f["author"] as string, LockedBy = f["lockedBy"] as string,
                     UpdatedAt = f["updatedAt"] == null ? 0 : Convert.ToInt64(f["updatedAt"])
                 };
+                if (f.ContainsKey("openBy") && f["openBy"] is IEnumerable) sf.OpenBy = ((IEnumerable)f["openBy"]).Cast<object>().Select(o => (string)o).ToList();
                 srv[Key(sf.Path)] = sf;
             }
             lock (gate)
@@ -266,6 +309,15 @@ namespace SolidSync
                         Author = Cfg.UserName, LockedBy = sf != null ? sf.LockedBy : null,
                         UpdatedAt = Convert.ToInt64(r["updatedAt"]) };
                     Util.Log("uploaded " + rel + " v" + r["version"]);
+                    var mp = MetaProvider;
+                    var meta = mp != null && !r.ContainsKey("unchanged") ? mp(rel) : null;
+                    if (meta != null)
+                        try
+                        {
+                            var mb = System.Text.Encoding.UTF8.GetBytes(meta);
+                            api.SetMeta(rel, Convert.ToInt32(r["version"]), Convert.ToBase64String(vault != null ? vault.Encrypt(mb) : mb));
+                        }
+                        catch (Exception ex) { Util.Log("change details for " + rel + ": " + ex.Message); }
                 }
                 catch (ApiException e)
                 {

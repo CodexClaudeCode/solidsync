@@ -25,14 +25,15 @@ if ((Test-Path $asm) -and -not (Test-Path (Join-Path $dir 'test-projectRobot.SLD
 }
 $null = $engine.TryLock((Join-Path $dir 'Axle.SLDPRT'))
 try { $null = $bob.Lock('Plate.SLDPRT', 0) } catch { }
-$null = $bob.Heartbeat()
+$bobOpen = New-Object 'System.Collections.Generic.List[string]'; $bobOpen.Add('Axle.SLDPRT'); $bobOpen.Add('Plate.SLDPRT')
+$null = $bob.Heartbeat($bobOpen)
 $engine.Note('Bob updated Axle.SLDPRT (v5)')
 $engine.Note('Bob started editing Plate.SLDPRT')
 $engine.RequestSync(); Start-Sleep 3
 
 $form = New-Object System.Windows.Forms.Form
 $form.FormBorderStyle = 'None'; $form.StartPosition = 'Manual'; $form.Location = New-Object System.Drawing.Point(40, 40)
-$form.ClientSize = New-Object System.Drawing.Size(340, 700); $form.TopMost = $true; $form.ShowInTaskbar = $false
+$form.ClientSize = New-Object System.Drawing.Size(340, 900); $form.TopMost = $true; $form.ShowInTaskbar = $false
 $ctl = [SolidSync.TaskPaneControl]::new([SolidSync.SwAddin]$null)
 $ctl.Dock = 'Fill'; $form.Controls.Add($ctl)
 # Stand-in for SOLIDWORKS' dependency lookup: the assembly uses Axle + Plate, plus a made-up part outside the project folder.
@@ -69,6 +70,12 @@ $s = Find $ctl 'GlassSearch'
 $box = $s.GetType().GetField('box', $bf).GetValue($s); $box.Text = 'pla'
 [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 300; [System.Windows.Forms.Application]::DoEvents()
 $g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save((Join-Path $PSScriptRoot 'preview-4.png'))
+# fifth shot: Plate is open but Bob is editing it ("Ask to release"), a nudge banner, and Bob showing as having Axle open
+$box.Text = ''
+$t.GetField('activeRel', $bf).SetValue($ctl, 'Plate.SLDPRT')
+$ctl.RefreshFrom($engine); $ctl.ShowAlert('nudge', 'Axle.SLDPRT', 'Bob')
+[System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400; [System.Windows.Forms.Application]::DoEvents()
+$g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save((Join-Path $PSScriptRoot 'preview-5.png'))
 $form.Close()
 
 try { $bob.Unlock('Plate.SLDPRT') } catch { }

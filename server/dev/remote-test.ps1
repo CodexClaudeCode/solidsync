@@ -73,6 +73,41 @@ $err = $bob.Restore('Part.SLDPRT', 1)
 Check "bob restores v1 (error: '$err')" { $err -eq $null } 1
 Check 'both copies are the original again after decrypting v1' { (Get-Item "$dirA\Part.SLDPRT").Length -eq $bytes.Length -and (Get-Item "$dirB\Part.SLDPRT").Length -eq $bytes.Length }
 
+# ---- who has it open
+Add-Type 'using System; using System.Collections.Generic; public static class Probe { public static List<string> Alerts = new List<string>(); public static string Json = null;
+  public static void Alert(string t, string p, string f) { lock (Alerts) Alerts.Add(t + "|" + p + "|" + f); }
+  public static string Meta(string rel) { return Json; } }'
+$alice.add_Alert([Delegate]::CreateDelegate([Action[string,string,string]], [Probe].GetMethod('Alert')))
+$bob.add_Alert([Delegate]::CreateDelegate([Action[string,string,string]], [Probe].GetMethod('Alert')))
+$bob.SetOpen([Collections.Generic.List[string]]@('part.sldprt'))
+Check "alice sees that $nameB has Part.SLDPRT open (case-insensitive)" { $alice.RequestSync(); ($alice.Files() | Where-Object { $_.Path -eq 'Part.SLDPRT' }).OpenBy -contains $nameB }
+$bob.SetOpen([Collections.Generic.List[string]]@())
+Check 'and stops seeing it when bob closes it' { $alice.RequestSync(); -not (($alice.Files() | Where-Object { $_.Path -eq 'Part.SLDPRT' }).OpenBy -contains $nameB) }
+
+# ---- ask to release
+$null = $bob.TryLock("$dirB\Part.SLDPRT")
+Check 'alice asks bob to release' { $alice.RequestSync(); $alice.Nudge('Part.SLDPRT') -eq $null } 5
+Check 'bob is nudged (alert names alice)' { [Probe]::Alerts -contains "nudge|Part.SLDPRT|$nameA" } 10
+$bob.ReleaseWhenSynced("$dirB\Part.SLDPRT")
+Check 'alice is told it is free' { [Probe]::Alerts -contains "lock.free|Part.SLDPRT|" } 15
+
+# ---- what changed (change details are encrypted too)
+$j1 = '{"f":[{"n":"Boss-Extrude1","t":"Extrusion","d":{"D1|mm":87.5}},{"n":"Cut-Extrude2","t":"ICE","d":{"D1|mm":6}},{"n":"Cut-Extrude3","t":"ICE","d":{}}]}'
+$j2 = '{"f":[{"n":"Boss-Extrude1","t":"Extrusion","d":{"D1|mm":87.5}},{"n":"Cut-Extrude2","t":"ICE","d":{"D1|mm":8}},{"n":"Boss-Extrude2","t":"Extrusion","d":{}}]}'
+$alice.MetaProvider = [Delegate]::CreateDelegate([Func[string,string]], [Probe].GetMethod('Meta'))
+$null = $alice.TryLock("$dirA\Part.SLDPRT")
+[Probe]::Json = $j1; [IO.File]::WriteAllText("$dirA\Part.SLDPRT", 'save one'); $alice.UploadAfterSave("$dirA\Part.SLDPRT")
+Check 'alice saves with change details (v4)' { $alice.RequestSync(); ($alice.Files() | Where-Object { $_.Path -eq 'Part.SLDPRT' }).Version -ge 4 } 15
+[Probe]::Json = $j2; [IO.File]::WriteAllText("$dirA\Part.SLDPRT", 'save two'); $alice.UploadAfterSave("$dirA\Part.SLDPRT")
+Check 'alice saves again (v5)' { $alice.RequestSync(); ($alice.Files() | Where-Object { $_.Path -eq 'Part.SLDPRT' }).Version -ge 5 } 15
+Start-Sleep 2
+$hist = $alice.History('Part.SLDPRT')
+$raw5 = $hist[0]['meta']
+Check 'server stores the details as ciphertext, not JSON' { $raw5 -and -not ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($raw5))).Contains('Boss-Extrude') } 1
+$summary = [SolidSync.Summary]::Diff($alice.DecodeMeta($hist[1]['meta']), $alice.DecodeMeta($hist[0]['meta']))
+Check "summary reads: '$summary'" { $summary -eq "Added Boss-Extrude2; Removed Cut-Extrude3; Cut-Extrude2: D1 6 $([char]0x2192) 8 mm" } 1
+Check 'no details on one side gives an empty summary' { [SolidSync.Summary]::Diff($null, $j2) -eq '' } 1
+
 # signing out: a removed/invalid session can't sync
 $bad = New-Object SolidSync.Config; $bad.ServerUrl = $Url; $bad.Token = 'not-a-real-token'
 $st = 0; try { (New-Object SolidSync.Api $bad).ListFiles() | Out-Null } catch { $st = $_.Exception.InnerException.Status }

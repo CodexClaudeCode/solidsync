@@ -30,6 +30,8 @@ namespace SolidSync
         readonly GlassTabs tabs = new GlassTabs("Assemblies", "Other parts") { Dock = DockStyle.Top };
         readonly GlassSearch search = new GlassSearch("Search files by name...") { Dock = DockStyle.Top };
         readonly ActiveStrip strip = new ActiveStrip { Dock = DockStyle.Top, Visible = false };
+        readonly AlertBanner banner = new AlertBanner { Dock = DockStyle.Top, Visible = false };
+        string stripMode = "lock"; // what the strip's button does: lock | release | ask
         readonly Dictionary<string, string> parentOf = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         List<string> openRels = new List<string>();
         string activeRel;
@@ -119,6 +121,7 @@ namespace SolidSync
             menu.Items.Add("Open in SOLIDWORKS", null, (s, e) => WithSelected(addin.OpenFromPane));
             menu.Items.Add("Lock (edit it)", null, (s, e) => WithSelected(addin.LockFromPane));
             menu.Items.Add("Release", null, (s, e) => WithSelected(addin.ReleaseFromPane));
+            menu.Items.Add("Ask to release", null, (s, e) => WithSelected(AskRelease));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("History...", null, (s, e) => WithSelected(ShowHistory));
             files.ContextMenuStrip = menu;
@@ -126,7 +129,9 @@ namespace SolidSync
             strip.Action.Click += (s, e) =>
             {
                 if (activeRel == null || addin == null) return;
-                if (strip.Action.Primary) addin.LockFromPane(activeRel); else addin.ReleaseFromPane(activeRel);
+                if (stripMode == "ask") AskRelease(activeRel);
+                else if (stripMode == "lock") addin.LockFromPane(activeRel);
+                else addin.ReleaseFromPane(activeRel);
                 if (last != null) RefreshFrom(last);
             };
             var poll = new Timer { Interval = 1500 }; // what's open in SOLIDWORKS changes without any server event
@@ -168,6 +173,8 @@ namespace SolidSync
             Controls.Add(Gap(DockStyle.Top, 4));
             Controls.Add(actions);
             Controls.Add(header);
+            Controls.Add(banner);
+            banner.Dismiss.Click += (s, e) => banner.Visible = false;
             ShowSetupNeeded("click Settings to connect to your team");
         }
 
@@ -341,11 +348,22 @@ namespace SolidSync
             var right = r.Right - 10;
             var cy = r.Y + r.Height / 2;
             var pillLeft = right;
+            // teammates who have this file open right now (not locked, just open): small initials, so you see them coming
+            var watchers = row.F == null ? new List<string>() : row.F.OpenBy.Where(n => n != me && n != row.F.LockedBy).Take(3).ToList();
             if (row.State == "mine") pillLeft = Theme.Pill(g, "Editing", Color.White, Theme.Accent, right, cy);
             else if (row.State == "other") { pillLeft = Theme.Pill(g, row.F.LockedBy, Theme.Red, Theme.RedSoft, right, cy); Theme.Lock(g, pillLeft - 14, cy - 6, Theme.Red); pillLeft -= 16; }
             else if (row.State == "update") pillLeft = Theme.Pill(g, "Update", Theme.Text, Color.White, right, cy, Theme.Border);
             else if (row.State == "outside") pillLeft = Theme.Pill(g, "Not synced", Theme.Red, Color.White, right, cy, Theme.Red);
 
+            for (var i = 0; i < watchers.Count; i++)
+            {
+                var av = new RectangleF(pillLeft - 22 - i * 14, cy - 9, 18, 18);
+                using (var b = new LinearGradientBrush(av, Color.FromArgb(72, 74, 80), Color.FromArgb(26, 27, 31), 90f)) g.FillEllipse(b, av);
+                using (var p = new Pen(Theme.Card, 1.5f)) g.DrawEllipse(p, av);
+                TextRenderer.DrawText(g, Theme.Initials(watchers[i]).Substring(0, 1), Theme.Label, Rectangle.Round(av), Color.White,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+            if (watchers.Count > 0) pillLeft -= 8 + watchers.Count * 14 + 8;
             var tx = (int)glyph.Right + 9;
             var tw = pillLeft - tx - 8;
             string detail;
@@ -384,6 +402,8 @@ namespace SolidSync
                 return row.Section == "not uploaded yet" ? row.Name + " isn't on the server yet. Click Upload new."
                     : "This assembly uses " + row.Section + ",\nwhich is outside the project folder, so teammates won't get it.\nReplace the component with the copy inside the project folder.";
             var who = row.State == "mine" ? "You're editing this." : row.State == "other" ? row.F.LockedBy + " is editing this." : "Nobody is editing this.";
+            var watching = row.F == null ? new List<string>() : row.F.OpenBy.Where(n => n != me && n != row.F.LockedBy).ToList();
+            if (watching.Count > 0) who += "\nOpen right now: " + string.Join(", ", watching) + ".";
             return row.Rel + "\n" + who + "\nDouble-click to open, right-click for more.";
         }
 
@@ -525,11 +545,54 @@ namespace SolidSync
             return hits;
         }
 
+        void AskRelease(string rel)
+        {
+            if (addin == null || addin.Engine == null) return;
+            var err = addin.Engine.Nudge(rel);
+            Notice(err ?? "Asked to release " + Path.GetFileName(rel) + ". You'll be told when it's free.");
+        }
+
+        // A teammate nudged you, or a file you asked for was released.
+        public void ShowAlert(string type, string path, string from)
+        {
+            var name = Path.GetFileName(path ?? "");
+            banner.Act.Click -= BannerAct;
+            if (type == "nudge")
+            {
+                banner.Title = (from ?? "A teammate") + " is waiting for " + name;
+                banner.Body = "Release it when you're done so they can edit.";
+                banner.Act.Text = "Release now";
+                banner.Act.Primary = true;
+            }
+            else
+            {
+                banner.Title = name + " is free";
+                banner.Body = "You asked to edit it. Lock it now before someone else does.";
+                banner.Act.Text = "Lock it";
+                banner.Act.Primary = true;
+            }
+            alertType = type;
+            alertPath = path;
+            banner.Act.Click += BannerAct;
+            banner.Visible = true;
+            banner.Invalidate();
+            Notice(banner.Title);
+        }
+        string alertType, alertPath;
+        void BannerAct(object s, EventArgs e)
+        {
+            banner.Visible = false;
+            if (addin == null || alertPath == null) return;
+            if (alertType == "nudge") addin.ReleaseFromPane(alertPath); else addin.LockFromPane(alertPath);
+            if (last != null) RefreshFrom(last);
+        }
+
         void PollOpen()
         {
             if (addin == null || addin.Engine == null || last == null) return;
             string active;
             var opens = addin.OpenFiles(out active);
+            addin.Engine.SetOpen(opens); // teammates see what you have open
             var sameActive = string.Equals(active, activeRel, StringComparison.OrdinalIgnoreCase);
             if (sameActive && opens.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).SequenceEqual(openRels.OrderBy(x => x, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase)) return;
             if (!sameActive) selectActive = true; // jump to it in the list when you switch documents
@@ -550,10 +613,15 @@ namespace SolidSync
             strip.FileName = Path.GetFileName(activeRel);
             strip.Who = null;
             strip.Action.Visible = true;
+            var others = f == null ? new List<string>() : f.OpenBy.Where(n => n != me && n != f.LockedBy).ToList();
+            var alsoOpen = others.Count > 0 ? " · " + others[0] + (others.Count > 1 ? " +" + (others.Count - 1) : "") + " also has it open" : "";
+            var width = 84;
             if (f == null) { strip.Detail = "Not uploaded yet"; strip.Action.Visible = false; }
-            else if (f.LockedBy == me) { strip.Detail = "You're editing this · v" + f.Version; strip.Action.Text = "Release"; strip.Action.Primary = false; }
-            else if (f.LockedBy != null) { strip.Detail = f.LockedBy + " is editing this"; strip.Who = f.LockedBy; strip.Action.Visible = false; }
-            else { strip.Detail = "Read-only until you lock it · v" + f.Version; strip.Action.Text = "Lock"; strip.Action.Primary = true; }
+            else if (f.LockedBy == me) { stripMode = "release"; strip.Detail = "You're editing this · v" + f.Version + alsoOpen; strip.Action.Text = "Release"; strip.Action.Primary = false; }
+            else if (f.LockedBy != null) { stripMode = "ask"; strip.Detail = f.LockedBy + " is editing this"; strip.Who = f.LockedBy; strip.Action.Text = "Ask to release"; strip.Action.Primary = false; width = 118; }
+            else { stripMode = "lock"; strip.Detail = "Read-only until you lock it · v" + f.Version + alsoOpen; strip.Action.Text = "Lock"; strip.Action.Primary = true; }
+            strip.Action.Width = width;
+            strip.PerformLayout();
             strip.Invalidate();
         }
 
@@ -574,18 +642,23 @@ namespace SolidSync
             catch (Exception ex) { MessageBox.Show(this, "Couldn't load history: " + ex.Message, "SolidSync"); return; }
 
             using (var form = new Form { Text = "History of " + rel, Font = Font, StartPosition = FormStartPosition.CenterParent,
-                ClientSize = new Size(460, 340), MinimizeBox = false, ShowInTaskbar = false, BackColor = Theme.Backdrop })
+                ClientSize = new Size(660, 360), MinimizeBox = false, ShowInTaskbar = false, BackColor = Theme.Backdrop })
             {
                 var lv = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, BorderStyle = BorderStyle.None };
-                lv.Columns.Add("Version", 70);
-                lv.Columns.Add("Saved by", 110);
-                lv.Columns.Add("When", 150);
-                lv.Columns.Add("Size", 80);
-                foreach (var v in versions)
+                lv.Columns.Add("Version", 62);
+                lv.Columns.Add("Saved by", 90);
+                lv.Columns.Add("When", 110);
+                lv.Columns.Add("What changed", 380);
+                for (var i = 0; i < versions.Count; i++)
                 {
+                    var v = versions[i];
                     var when = DateTimeOffset.FromUnixTimeMilliseconds(Convert.ToInt64(v["updatedAt"])).LocalDateTime;
-                    lv.Items.Add(new ListViewItem(new[] { "v" + v["version"], (string)v["author"], when.ToString("d MMM HH:mm:ss"),
-                        (Convert.ToInt64(v["size"]) / 1024) + " KB" }) { Tag = Convert.ToInt32(v["version"]) });
+                    var cur = engine.DecodeMeta(v["meta"]);
+                    var older = i + 1 < versions.Count ? versions[i + 1] : null;
+                    var summary = older == null ? "First version" : cur == null ? "(no details saved)" : Summary.Diff(engine.DecodeMeta(older["meta"]), cur);
+                    if (summary == "") summary = "(no details saved)";
+                    lv.Items.Add(new ListViewItem(new[] { "v" + v["version"], (string)v["author"], when.ToString("d MMM HH:mm"), summary })
+                        { Tag = Convert.ToInt32(v["version"]), ToolTipText = summary });
                 }
                 var restore = new GlassButton("Restore for everyone", true) { Width = 180 };
                 restore.Enabled = false;

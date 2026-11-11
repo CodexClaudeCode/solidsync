@@ -43,7 +43,8 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
   `);
   // columns added later: older databases get them here. chash = the client's content id (a keyed hash, so the server
   // learns nothing about the plaintext); salt/check = per-project encryption parameters (public by design).
-  for (const sql of ['ALTER TABLE versions ADD COLUMN chash TEXT', 'ALTER TABLE projects ADD COLUMN salt TEXT',
+  for (const sql of ['ALTER TABLE versions ADD COLUMN chash TEXT', 'ALTER TABLE versions ADD COLUMN meta TEXT',
+    'ALTER TABLE projects ADD COLUMN salt TEXT',
     'ALTER TABLE projects ADD COLUMN "check" TEXT']) {
     try { db.exec(sql); } catch { /* already there */ }
   }
@@ -64,6 +65,7 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
     delSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
     delUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
     delUserLocks: db.prepare('DELETE FROM locks WHERE user = ?'),
+    setMeta: db.prepare('UPDATE versions SET meta = ? WHERE project_id = ? AND path_key = ? AND version = ? AND author = ?'),
     current: db.prepare('SELECT * FROM versions WHERE project_id = ? AND path_key = ? ORDER BY version DESC LIMIT 1'),
     version: db.prepare('SELECT * FROM versions WHERE project_id = ? AND path_key = ? AND version = ?'),
     currentAll: db.prepare(`SELECT v.* FROM versions v WHERE v.project_id = ? AND v.version =
@@ -93,6 +95,31 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
   const broadcast = (pid, msg) => {
     const data = JSON.stringify(msg);
     for (const s of sockets) if (s.pid === pid && s.readyState === 1) s.send(data);
+  };
+  const sendTo = (pid, names, msg) => {
+    const data = JSON.stringify(msg);
+    for (const s of sockets) if (s.pid === pid && names.includes(s.user) && s.readyState === 1) s.send(data);
+  };
+
+  // Which files each person has open right now (reported with their heartbeat; expires like presence does).
+  const opens = new Map(); // `${pid}\n${user}` -> { keys: Set, paths: string[], t }
+  const openBy = (pid, key) => {
+    const who = [];
+    for (const [k, o] of opens) {
+      const [p, u] = k.split('\n');
+      if (p === pid && now() - o.t < LOCK_MS && o.keys.has(key)) who.push(u);
+    }
+    return who.sort();
+  };
+  // People waiting for a lock to be released ("ask to release"): told when it frees up.
+  const waiting = new Map(); // `${pid}\n${key}` -> Set(user)
+  const nudged = new Map();  // `${from}\n${pid}\n${key}` -> ms, to avoid spamming
+  const freed = (pid, key, display) => {
+    const k = `${pid}\n${key}`;
+    const w = waiting.get(k);
+    if (!w) return;
+    waiting.delete(k);
+    sendTo(pid, [...w], { type: 'lock.free', path: display, to: [...w] });
   };
 
   // ---- auth
@@ -193,6 +220,7 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
     if (u.id === req.account.id) return res.status(400).json({ error: "you can't remove yourself" });
     q.delUserSessions.run(u.id);
     q.delUserLocks.run(u.name);
+    for (const k of [...opens.keys()]) if (k.endsWith(`\n${u.name}`)) opens.delete(k);
     q.delUser.run(u.id);
     for (const s of sockets) if (s.account === u.id) s.terminate();
     res.json({ ok: true });
@@ -238,7 +266,7 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
 
   P.get('/files', (req, res) => {
     const locks = new Map(q.locks.all(req.pid, now()).map((l) => [l.path_key, l]));
-    const files = q.currentAll.all(req.pid).map((v) => fileJson(v, locks.get(v.path_key)));
+    const files = q.currentAll.all(req.pid).map((v) => ({ ...fileJson(v, locks.get(v.path_key)), openBy: openBy(req.pid, v.path_key) }));
     res.json({ files, online: online(req.pid), you: req.user, lockMs: LOCK_MS });
   });
 
@@ -299,7 +327,37 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
   P.get('/history', (req, res) => {
     const p = needPath(req, res, req.query.path);
     if (!p) return;
-    res.json({ versions: q.history.all(req.pid, keyOf(p)).map((v) => fileJson(v, null)) });
+    res.json({ versions: q.history.all(req.pid, keyOf(p)).map((v) => ({ ...fileJson(v, null), meta: v.meta ?? null })) });
+  });
+
+  // Optional change details for a version (the feature list), written by the person who saved it. Encrypted by the
+  // client in encrypted projects, so the server just stores text it can't read.
+  P.post('/meta', express.text({ type: () => true, limit: '2mb' }), (req, res) => {
+    const p = needPath(req, res, req.query.path);
+    if (!p) return;
+    const body = typeof req.body === 'string' ? req.body : '';
+    if (!body || !/^[A-Za-z0-9+/=]+$/.test(body)) return res.status(400).json({ error: 'meta must be base64' });
+    const r = q.setMeta.run(body, req.pid, keyOf(p), Number(req.query.version), req.user);
+    res.json({ ok: r.changes > 0 });
+  });
+
+  // "Ask to release": nudges whoever holds the lock and remembers to tell you when it's free.
+  P.post('/nudge', express.json(), (req, res) => {
+    const p = needPath(req, res, req.body?.path);
+    if (!p) return;
+    const key = keyOf(p);
+    const lock = q.lock.get(req.pid, key, now());
+    if (!lock) return res.status(409).json({ error: 'nobody has it locked' });
+    if (lock.user === req.user) return res.status(400).json({ error: "you're the one editing it" });
+    const w = waiting.get(`${req.pid}\n${key}`) ?? new Set();
+    w.add(req.user);
+    waiting.set(`${req.pid}\n${key}`, w);
+    const nk = `${req.user}\n${req.pid}\n${key}`;
+    if (now() - (nudged.get(nk) ?? 0) > 60_000) {
+      nudged.set(nk, now());
+      sendTo(req.pid, [lock.user], { type: 'nudge', path: lock.path, from: req.user, to: [lock.user] });
+    }
+    res.json({ holder: lock.user });
   });
 
   P.post('/lock', express.json(), (req, res) => {
@@ -326,12 +384,19 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
     if (lock) {
       q.delLock.run(req.pid, keyOf(p));
       broadcast(req.pid, { type: 'lock.changed', path: lock.path, user: null });
+      freed(req.pid, keyOf(p), lock.path);
     }
     res.json({ ok: true });
   });
 
-  P.post('/heartbeat', (req, res) => {
+  P.post('/heartbeat', express.json(), (req, res) => {
     const t = now();
+    const reported = Array.isArray(req.body?.open) ? req.body.open.slice(0, 300).map(normPath).filter(Boolean) : [];
+    const ok = `${req.pid}\n${req.user}`;
+    const before = [...(opens.get(ok)?.keys ?? [])].sort().join('|');
+    const keys = new Set(reported.map(keyOf));
+    opens.set(ok, { keys, t });
+    if ([...keys].sort().join('|') !== before) broadcast(req.pid, { type: 'open.changed' });
     q.extendLocks.run(t + LOCK_MS, req.pid, req.user, t);
     const k = `${req.pid}\n${req.user}`;
     const wasOnline = online(req.pid).includes(req.user);
@@ -377,6 +442,7 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
     for (const l of q.expired.all(now())) {
       q.delLock.run(l.project_id, l.path_key);
       broadcast(l.project_id, { type: 'lock.changed', path: l.path, user: null, expired: true });
+      freed(l.project_id, l.path_key, l.path);
     }
   };
   const timer = setInterval(() => {

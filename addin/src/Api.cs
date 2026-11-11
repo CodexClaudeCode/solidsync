@@ -123,6 +123,22 @@ namespace SolidSync
 
         public void Unlock(string path) { SendJson(Req("DELETE", Proj("/lock?path=" + Q(path))), null); }
 
-        public Dictionary<string, object> Heartbeat() { return SendJson(Req("POST", Proj("/heartbeat")), null); }
+        // Keeps locks and presence alive, and tells the server which project files are open in SOLIDWORKS right now.
+        public Dictionary<string, object> Heartbeat(List<string> open)
+        {
+            return SendJson(Req("POST", Proj("/heartbeat")), new Dictionary<string, object> { { "open", open ?? new List<string>() } });
+        }
+
+        // Change details for a version, as base64 (already encrypted in encrypted projects).
+        public void SetMeta(string path, int version, string base64)
+        {
+            var r = Req("POST", Proj("/meta?path=" + Q(path) + "&version=" + version));
+            using (var resp = Send(r, Encoding.ASCII.GetBytes(base64), "text/plain")) { }
+        }
+
+        public Dictionary<string, object> Nudge(string path)
+        {
+            return SendJson(Req("POST", Proj("/nudge")), new Dictionary<string, object> { { "path", path.Replace('\\', '/') } });
+        }
     }
 }

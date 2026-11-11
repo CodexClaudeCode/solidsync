@@ -27,6 +27,7 @@ namespace SolidSync
         bool locking;
         Timer autoSave;
         bool prompting;
+        readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> savedMeta = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
         string lastBusyCommand;
 
         // Saves project files you hold the lock on once they've had unsaved changes for AutoSaveSeconds,
@@ -122,6 +123,8 @@ namespace SolidSync
             var e = Engine;
             e.Changed += () => Ui.Post(() => { if (Engine == e) Ui.RefreshFrom(e); });
             e.FileReplaced = (full, oldV, newV, author) => Ui.Post(() => Reload(full, oldV, newV, author));
+            e.Alert += (type, path, from) => Ui.Post(() => { if (Engine == e) Ui.ShowAlert(type, path, from); });
+            e.MetaProvider = rel => { string m; return savedMeta.TryRemove(rel.ToLowerInvariant(), out m) ? m : null; };
             e.Start();
             Ui.RefreshFrom(e);
         }
@@ -166,8 +169,41 @@ namespace SolidSync
             Safe(() =>
             {
                 h.Path = string.IsNullOrEmpty(fileName) ? h.Doc.GetPathName() : fileName;
-                if (Engine != null && Engine.Rel(h.Path) != null) Engine.UploadAfterSave(h.Path);
+                var rel = Engine != null ? Engine.Rel(h.Path) : null;
+                if (rel == null) return;
+                savedMeta[rel.ToLowerInvariant()] = CaptureFeatures(h.Doc); // read now, on the SOLIDWORKS thread; the upload attaches it
+                Engine.UploadAfterSave(h.Path);
             });
+        }
+
+        // The feature tree as JSON (name, type, dimensions), used to describe what changed between two saves.
+        static string CaptureFeatures(ModelDoc2 doc)
+        {
+            var list = new List<object>();
+            try
+            {
+                for (var f = (Feature)doc.FirstFeature(); f != null && list.Count < 600; f = (Feature)f.GetNextFeature())
+                {
+                    var t = f.GetTypeName2();
+                    if (t.IndexOf("Folder", StringComparison.Ordinal) >= 0 || t == "RefPlane" || t == "OriginProfileFeature" || t == "DetailCabinet") continue;
+                    var dims = new Dictionary<string, object>();
+                    try
+                    {
+                        for (var dd = f.GetFirstDisplayDimension() as DisplayDimension; dd != null && dims.Count < 8; dd = f.GetNextDisplayDimension(dd) as DisplayDimension)
+                        {
+                            var d = dd.GetDimension2(0);
+                            if (d == null) continue;
+                            var type = d.GetType();
+                            var angular = type == (int)swDimensionType_e.swAngularDimension;
+                            dims[d.Name + "|" + (angular ? "°" : "mm")] = angular ? d.SystemValue * 180.0 / Math.PI : d.SystemValue * 1000.0;
+                        }
+                    }
+                    catch (Exception) { /* a feature with no readable dimensions is still listed */ }
+                    list.Add(new Dictionary<string, object> { { "n", f.Name }, { "t", t }, { "d", dims } });
+                }
+            }
+            catch (Exception e) { Util.Log("feature list: " + e.Message); }
+            return Util.Json.Serialize(new Dictionary<string, object> { { "f", list } });
         }
 
         // The user changed a read-only (not locked) file: try to take the lock so they can save.

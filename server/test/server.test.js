@@ -176,6 +176,51 @@ test('restore makes an old version current again, unless someone else holds the 
   assert.equal((await api('bob', 'POST', '/api/projects/demo/restore', { path: 'rb.sldprt', version: 99 })).status, 404);
 });
 
+test('who has a file open: reported by heartbeat, listed per file, expires', async () => {
+  await put('alice', 'open.sldprt', 0, 'x');
+  await api('bob', 'POST', '/api/projects/demo/heartbeat', { open: ['Open.SLDPRT', '../evil', 'other.sldprt'] });
+  const f = (await api('alice', 'GET', '/api/projects/demo/files')).body.files.find((x) => x.path === 'open.sldprt');
+  assert.deepEqual(f.openBy, ['bob'], 'case-insensitive match, bad paths ignored');
+  await api('bob', 'POST', '/api/projects/demo/heartbeat', { open: [] });
+  assert.deepEqual((await api('alice', 'GET', '/api/projects/demo/files')).body.files.find((x) => x.path === 'open.sldprt').openBy, []);
+  await api('bob', 'POST', '/api/projects/demo/heartbeat', { open: ['open.sldprt'] });
+  clock += LOCK_MS + 1000;
+  assert.deepEqual((await api('alice', 'GET', '/api/projects/demo/files')).body.files.find((x) => x.path === 'open.sldprt').openBy, [], 'stale after a crash');
+});
+
+test('change details (meta): only the author can set them; history returns them', async () => {
+  await put('alice', 'meta.sldprt', 0, 'x');
+  const post = (user, body) => fetch(`${base}/api/projects/demo/meta?path=meta.sldprt&version=1`, { method: 'POST',
+    headers: { Authorization: `Bearer ${tokens[user]}`, 'Content-Type': 'text/plain' }, body }).then((r) => r.json());
+  assert.equal((await post('bob', 'QUJD')).ok, false, 'not the author');
+  assert.equal((await post('alice', 'not base64!!')).error, 'meta must be base64');
+  assert.equal((await post('alice', 'QUJD')).ok, true);
+  assert.equal((await api('bob', 'GET', '/api/projects/demo/history?path=meta.sldprt')).body.versions[0].meta, 'QUJD');
+});
+
+test('ask to release: holder is nudged once, waiter is told when it frees', async () => {
+  const connect = (name) => new Promise((resolve) => {
+    const ws = new WS(`${base.replace('http', 'ws')}/ws?project=demo`, { headers: { Authorization: `Bearer ${tokens[name]}` } });
+    const msgs = [];
+    ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+    ws.on('open', () => resolve({ ws, msgs }));
+  });
+  const until = async (fn) => { for (let i = 0; i < 100 && !fn(); i++) await new Promise((r) => setTimeout(r, 20)); return fn(); };
+  await put('alice', 'nudge.sldprt', 0, 'x');
+  assert.equal((await api('bob', 'POST', '/api/projects/demo/nudge', { path: 'nudge.sldprt' })).status, 409, 'nobody has it');
+  await api('alice', 'POST', '/api/projects/demo/lock', { path: 'nudge.sldprt' });
+  assert.equal((await api('alice', 'POST', '/api/projects/demo/nudge', { path: 'nudge.sldprt' })).status, 400, 'own lock');
+  const a = await connect('alice'), b = await connect('bob');
+  assert.equal((await api('bob', 'POST', '/api/projects/demo/nudge', { path: 'nudge.sldprt' })).body.holder, 'alice');
+  assert.equal(await until(() => a.msgs.some((m) => m.type === 'nudge' && m.from === 'bob')), true);
+  await api('bob', 'POST', '/api/projects/demo/nudge', { path: 'nudge.sldprt' });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(a.msgs.filter((m) => m.type === 'nudge').length, 1, 'repeat within a minute is not re-sent');
+  await api('alice', 'DELETE', '/api/projects/demo/lock?path=nudge.sldprt');
+  assert.equal(await until(() => b.msgs.some((m) => m.type === 'lock.free' && m.to.includes('bob'))), true);
+  a.ws.close(); b.ws.close();
+});
+
 test('websocket gets hello, presence, file.updated and lock.changed; history lists versions', async () => {
   const wsUrl = `${base.replace('http', 'ws')}/ws?project=demo`;
   const ws = new WS(wsUrl, { headers: { Authorization: `Bearer ${tokens.carol}` } });

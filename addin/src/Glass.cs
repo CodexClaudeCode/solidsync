@@ -512,6 +512,39 @@ namespace SolidSync
         }
     }
 
+    // Notification bar at the top of the panel: a teammate is waiting for your file, or a file you asked for is free.
+    class AlertBanner : Control
+    {
+        public string Title = "", Body = "";
+        public readonly GlassButton Act = new GlassButton("", true) { Width = 110, Height = 28 };
+        public readonly GlassButton Dismiss = new GlassButton("Dismiss", false) { Width = 78, Height = 28 };
+
+        public AlertBanner()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            Height = 96;
+            Controls.Add(Act);
+            Controls.Add(Dismiss);
+            AccessibleRole = AccessibleRole.Alert;
+        }
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            Dismiss.SetBounds(Width - Dismiss.Width - 14, Height - 40, Dismiss.Width, Dismiss.Height);
+            Act.SetBounds(Dismiss.Left - Act.Width - 6, Height - 40, Act.Width, Act.Height);
+            base.OnLayout(e);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : Theme.Backdrop);
+            Theme.GlassCard(g, ClientRectangle, 14);
+            Theme.Fill(g, new RectangleF(1, 14, 4, Height - 32), 2, Theme.Red);
+            TextRenderer.DrawText(g, Title, Theme.Bold, new Rectangle(16, 10, Width - 32, 20), Theme.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, Body, Theme.Small, new Rectangle(16, 30, Width - 32, 16), Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        }
+    }
+
     // Painted header card: logo, title, project, status, online people.
     class Header : Control
     {
