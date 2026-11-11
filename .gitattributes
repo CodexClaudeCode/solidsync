@@ -1,0 +1,2 @@
+# Runs on Linux in the cloud container: Windows line endings would break it.
+*.sh text eol=lf
