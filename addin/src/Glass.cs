@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -199,7 +199,8 @@ namespace SolidSync
     // Rounded glass button. Primary = black glass, secondary = white glass. Keyboard focus shows a red ring.
     class GlassButton : Control
     {
-        public readonly bool Primary;
+        bool primary_;
+        public bool Primary { get { return primary_; } set { primary_ = value; Invalidate(); } }
         bool hot, down;
         public GlassButton(string text, bool primary)
         {
@@ -404,6 +405,110 @@ namespace SolidSync
                 TextRenderer.DrawText(g, count, Theme.Label, Rectangle.Round(badge), on ? Color.White : Theme.Muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }
+        }
+    }
+
+    // Search box: rounded glass field with a magnifier, a native placeholder and a clear button.
+    class GlassSearch : Control
+    {
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr wParam, string lParam);
+        readonly TextBox box = new TextBox { BorderStyle = BorderStyle.None, Font = Theme.Body, BackColor = Color.White, ForeColor = Theme.Text, AccessibleName = "Search files" };
+        public event EventHandler QueryChanged;
+        public string Query { get { return box.Text.Trim(); } }
+        public bool HasFocus { get { return box.Focused; } }
+
+        public GlassSearch(string placeholder)
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            Height = 36;
+            Controls.Add(box);
+            hint = placeholder;
+            box.Visible = false; // hidden while empty and unfocused so the placeholder can show through
+            box.TextChanged += (s, e) => { Invalidate(); var h = QueryChanged; if (h != null) h(this, EventArgs.Empty); };
+            box.GotFocus += (s, e) => Invalidate();
+            box.LostFocus += (s, e) => { if (box.Text.Length == 0) box.Visible = false; Invalidate(); };
+            box.KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) { box.Clear(); e.Handled = e.SuppressKeyPress = true; } };
+        }
+        readonly string hint;
+        void Edit() { box.Visible = true; box.Focus(); }
+        public void FocusBox() { Edit(); box.SelectAll(); }
+        public void Clear() { box.Clear(); }
+        Rectangle ClearRect { get { return new Rectangle(Width - 30, (Height - 20) / 2, 20, 20); } }
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            box.SetBounds(34, (Height - box.Height) / 2, Math.Max(10, Width - 34 - 34), box.Height);
+            base.OnLayout(e);
+        }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (box.Text.Length > 0 && ClearRect.Contains(e.Location)) { box.Clear(); Edit(); }
+            else Edit();
+            base.OnMouseDown(e);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : Theme.Card);
+            var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            Theme.Fill(g, r, 10, Color.White);
+            Theme.Stroke(g, r, 10, box.Focused ? Theme.Accent : Theme.Border, box.Focused ? 1.5f : 1f);
+            using (var p = Theme.IconPen(box.Focused ? Theme.Text : Theme.Muted, 1.6f))
+            {
+                g.DrawEllipse(p, 12, Height / 2f - 6, 9, 9);
+                g.DrawLine(p, 19.5f, Height / 2f + 2, 24, Height / 2f + 6.5f);
+            }
+            if (!box.Visible)
+                TextRenderer.DrawText(g, hint, Theme.Body, new Rectangle(34, 0, Width - 40, Height), Theme.Faint,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            if (box.Text.Length > 0)
+            {
+                var c = ClearRect;
+                using (var b = new SolidBrush(Color.FromArgb(226, 227, 231))) g.FillEllipse(b, c.X + 2, c.Y + 2, 16, 16);
+                using (var p = Theme.IconPen(Theme.Muted, 1.4f))
+                {
+                    g.DrawLine(p, c.X + 7, c.Y + 7, c.X + 13, c.Y + 13);
+                    g.DrawLine(p, c.X + 13, c.Y + 7, c.X + 7, c.Y + 13);
+                }
+            }
+        }
+    }
+
+    // "Open now": the file you're working on in SOLIDWORKS, with its status and a one-click Lock or Release.
+    class ActiveStrip : Control
+    {
+        public string FileName = "", Detail = "", Ext = "";
+        public string Who;             // teammate holding the lock, if any
+        public readonly GlassButton Action = new GlassButton("Lock", true) { Width = 84, Height = 30 };
+
+        public ActiveStrip()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            Height = 66;
+            Controls.Add(Action);
+            AccessibleName = "File open in SOLIDWORKS";
+        }
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            Action.SetBounds(Width - Action.Width - 12, 26, Action.Width, Action.Height);
+            base.OnLayout(e);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : Theme.Card);
+            var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 3f);
+            using (var path = Theme.Round(r, 12))
+            using (var b = new LinearGradientBrush(r, Color.FromArgb(247, 247, 249), Color.FromArgb(239, 239, 242), 90f)) g.FillPath(b, path);
+            Theme.Stroke(g, r, 12, Theme.CardBorder);
+            TextRenderer.DrawText(g, "OPEN NOW", Theme.Label, new Point(12, 7), Theme.Red);
+            Theme.FileGlyph(g, new RectangleF(12, 26, 30, 30), Ext, false);
+            var tw = Action.Visible ? Action.Left - 56 : Width - 66;
+            TextRenderer.DrawText(g, FileName, Theme.Bold, new Rectangle(50, 26, tw, 18), Theme.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, Detail, Theme.Small, new Rectangle(50, 43, tw, 15), Who != null ? Theme.Red : Theme.Muted,
+                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
         }
     }
 

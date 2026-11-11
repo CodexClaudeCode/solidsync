@@ -8,8 +8,9 @@ $key = (Get-Content (Join-Path $PSScriptRoot '..\server\teamkey.txt') -Raw).Trim
 $dir = (New-Item -ItemType Directory -Force (Join-Path $PSScriptRoot '..\test-preview')).FullName
 function Cfg($user) {
   $c = New-Object SolidSync.Config; $c.ServerUrl = $Url; $c.ProjectId = 'demo'; $c.LocalFolder = $dir
-  $mail = "$user@preview.test"
-  try { $r = [SolidSync.Api]::Auth($Url, $true, $mail, 'preview-pass-123', $user, $key) } catch { $r = [SolidSync.Api]::Auth($Url, $false, $mail, 'preview-pass-123', $null, $null) }
+  $mail = "$user@preview.test"; $pw = 'preview-pass-123'
+  if ($user -eq 'Bob') { $mail = 'bob@dev.test'; $pw = 'dev-account-pass-1' }   # the dev helper's account
+  try { $r = [SolidSync.Api]::Auth($Url, $false, $mail, $pw, $null, $null) } catch { $r = [SolidSync.Api]::Auth($Url, $true, $mail, $pw, $user, $key) }
   $c.Token = $r['token']; $c.UserName = $r['name']; $c.Email = $mail; $c
 }
 
@@ -54,7 +55,20 @@ if ($tabsCtl) {
   $tabsCtl.GetType().GetProperty('Selected').SetValue($tabsCtl, 1)
   [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 300; [System.Windows.Forms.Application]::DoEvents()
   $g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save((Join-Path $PSScriptRoot 'preview-2.png'))
+  $tabsCtl.GetType().GetProperty('Selected').SetValue($tabsCtl, 0)
 }
+# third shot: a part is open in SOLIDWORKS ("Open now"); fourth: searching
+$bf = [Reflection.BindingFlags]'NonPublic,Instance'
+$t = $ctl.GetType()
+$t.GetField('activeRel', $bf).SetValue($ctl, 'Axle.SLDPRT')
+$open = New-Object 'System.Collections.Generic.List[string]'; $open.Add('Axle.SLDPRT'); $open.Add('test-projectRobot.SLDASM')
+$t.GetField('openRels', $bf).SetValue($ctl, $open)
+$ctl.RefreshFrom($engine); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 300; [System.Windows.Forms.Application]::DoEvents()
+$g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save((Join-Path $PSScriptRoot 'preview-3.png'))
+$s = Find $ctl 'GlassSearch'
+$box = $s.GetType().GetField('box', $bf).GetValue($s); $box.Text = 'pla'
+[System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 300; [System.Windows.Forms.Application]::DoEvents()
+$g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save((Join-Path $PSScriptRoot 'preview-4.png'))
 $form.Close()
 
 try { $bob.Unlock('Plate.SLDPRT') } catch { }

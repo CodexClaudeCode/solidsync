@@ -246,6 +246,33 @@ namespace SolidSync
             });
         }
 
+        // Project files currently open in SOLIDWORKS (project-relative paths), and the one being worked on: the active
+        // document, or the part being edited in place inside an active assembly.
+        internal List<string> OpenFiles(out string active)
+        {
+            active = null;
+            var list = new List<string>();
+            try
+            {
+                if (Engine == null || sw == null) return list;
+                foreach (var d in ((object[])sw.GetDocuments() ?? new object[0]).Cast<ModelDoc2>())
+                {
+                    var r = Engine.Rel(d.GetPathName());
+                    if (r != null) list.Add(r);
+                }
+                var a = sw.ActiveDoc as ModelDoc2;
+                if (a != null)
+                {
+                    active = Engine.Rel(a.GetPathName());
+                    var asm = a as AssemblyDoc;
+                    var target = asm != null ? asm.GetEditTarget() as ModelDoc2 : null;
+                    if (target != null && Engine.Rel(target.GetPathName()) != null) active = Engine.Rel(target.GetPathName());
+                }
+            }
+            catch (Exception e) { Util.Log("open files: " + e.Message); }
+            return list;
+        }
+
         // Files an assembly/drawing references, read from the file without opening it (direct references only).
         internal List<string> Dependencies(string full)
         {

@@ -17,6 +17,8 @@ namespace SolidSync
         public int Have, Depth, Children;
         public string State = "none";  // mine | other | update | outside | none
         public bool Expandable, Expanded;
+        public bool IsOpen;            // open in SOLIDWORKS right now
+        public string Parent;          // search results: the assembly that uses this part
     }
 
     // Side panel inside SOLIDWORKS.
@@ -26,6 +28,12 @@ namespace SolidSync
         readonly SwAddin addin;
         readonly Header header = new Header();
         readonly GlassTabs tabs = new GlassTabs("Assemblies", "Other parts") { Dock = DockStyle.Top };
+        readonly GlassSearch search = new GlassSearch("Search files by name...") { Dock = DockStyle.Top };
+        readonly ActiveStrip strip = new ActiveStrip { Dock = DockStyle.Top, Visible = false };
+        readonly Dictionary<string, string> parentOf = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        List<string> openRels = new List<string>();
+        string activeRel;
+        bool selectActive;
         readonly ListBox files = new ListBox { Dock = DockStyle.Fill, DrawMode = DrawMode.OwnerDrawVariable, BorderStyle = BorderStyle.None,
             IntegralHeight = false, BackColor = Theme.Card, AccessibleName = "Project files" };
         readonly Label empty = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Theme.Muted,
@@ -73,7 +81,6 @@ namespace SolidSync
             // files card: tabs + list
             var filesCard = new GlassPanel { Dock = DockStyle.Fill, Padding = new Padding(8, 8, 8, 12) };
             tabs.SelectedChanged += (s, e) => { if (last != null) RefreshFrom(last); };
-            var tabGap = new Panel { Dock = DockStyle.Top, Height = 6, BackColor = Theme.Card };
             files.MeasureItem += (s, e) =>
             {
                 var row = e.Index >= 0 && e.Index < files.Items.Count ? files.Items[e.Index] as FileRow : null;
@@ -115,10 +122,25 @@ namespace SolidSync
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("History...", null, (s, e) => WithSelected(ShowHistory));
             files.ContextMenuStrip = menu;
+            search.QueryChanged += (s, e) => { if (last != null) RefreshFrom(last); };
+            strip.Action.Click += (s, e) =>
+            {
+                if (activeRel == null || addin == null) return;
+                if (strip.Action.Primary) addin.LockFromPane(activeRel); else addin.ReleaseFromPane(activeRel);
+                if (last != null) RefreshFrom(last);
+            };
+            var poll = new Timer { Interval = 1500 }; // what's open in SOLIDWORKS changes without any server event
+            poll.Tick += (s, e) => PollOpen();
+            Disposed += (s, e) => poll.Dispose();
+            poll.Start();
             filesCard.Controls.Add(files);
             filesCard.Controls.Add(empty);
-            filesCard.Controls.Add(tabGap);
+            filesCard.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 6, BackColor = Theme.Card });
             filesCard.Controls.Add(tabs);
+            filesCard.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8, BackColor = Theme.Card });
+            filesCard.Controls.Add(search);
+            filesCard.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8, BackColor = Theme.Card, Name = "stripGap" });
+            filesCard.Controls.Add(strip);
 
             // activity card
             var activityCard = new GlassPanel { Dock = DockStyle.Bottom, Height = 136, Padding = new Padding(14, 10, 12, 12) };
@@ -201,6 +223,7 @@ namespace SolidSync
                 return new FileRow { F = f, Name = Path.GetFileName(f.Path), Rel = f.Path, Have = have,
                     State = f.LockedBy == me ? "mine" : f.LockedBy != null ? "other" : have < f.Version ? "update" : "none" };
             };
+            parentOf.Clear();
             var children = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var f in byKey.Values.Where(f => IsContainer(f.Path)))
@@ -212,6 +235,7 @@ namespace SolidSync
                     if (rel == null) { list.Add("!" + dep); continue; } // used from outside the project folder
                     if (!list.Contains(rel, StringComparer.OrdinalIgnoreCase)) list.Add(rel);
                     used.Add(rel);
+                    if (!parentOf.ContainsKey(rel)) parentOf[rel] = Path.GetFileName(f.Path);
                 }
                 children[f.Path] = list;
             }
@@ -326,9 +350,11 @@ namespace SolidSync
             var tw = pillLeft - tx - 8;
             string detail;
             if (row.State == "outside") detail = row.Section == "not uploaded yet" ? "In the folder, not uploaded yet" : "Used from outside the project folder";
-            else if (row.State == "update") detail = "v" + row.F.Version + " ready Â· you have v" + row.Have;
-            else detail = "v" + row.F.Version + "  Â·  " + (row.F.Author == me ? "you" : row.F.Author) + "  Â·  " + Theme.Ago(row.F.UpdatedAt);
-            if (row.Expandable) detail = row.Children + (row.Children == 1 ? " part" : " parts") + "  Â·  " + detail;
+            else if (row.State == "update") detail = "v" + row.F.Version + " ready \u00B7 you have v" + row.Have;
+            else detail = "v" + row.F.Version + "  \u00B7  " + (row.F.Author == me ? "you" : row.F.Author) + "  \u00B7  " + Theme.Ago(row.F.UpdatedAt);
+            if (row.Expandable) detail = row.Children + (row.Children == 1 ? " part" : " parts") + "  \u00B7  " + detail;
+            if (row.Parent != null) detail = "in " + row.Parent + "  \u00B7  " + detail;
+            if (row.IsOpen) detail = "\u25CF open  \u00B7  " + detail;
             var top = r.Y + (r.Height - 33) / 2;
             TextRenderer.DrawText(g, row.Name, row.Depth == 0 ? Theme.Bold : Theme.Body, new Rectangle(tx, top, tw, 18),
                 row.State == "outside" ? Theme.Muted : Theme.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
@@ -437,12 +463,15 @@ namespace SolidSync
             tabs.Counts[0] = both[0].Count(r => r.Kind == "file" && r.Depth == 0);
             tabs.Counts[1] = both[1].Count;
             tabs.Invalidate();
-            var rows = both[tabs.Selected];
+            var q = search.Query;
+            var rows = q.Length > 0 ? SearchRows(e, q) : both[tabs.Selected];
+            foreach (var r in both[0].Concat(both[1]).Concat(rows))
+                r.IsOpen = r.Rel != null && openRels.Contains(r.Rel, StringComparer.OrdinalIgnoreCase);
 
             var waiting = e.Files().Count(f => e.LocalVersion(f.Path) < f.Version);
-            if (e.Paused) SetStatus(Theme.Faint, "Paused" + (waiting > 0 ? "  Â·  " + waiting + " update" + (waiting == 1 ? "" : "s") + " waiting" : ""));
-            else if (e.Connected) SetStatus(Theme.Accent, "Live  Â·  " + e.Status.Replace("Up to date (", "synced ").TrimEnd(')'));
-            else SetStatus(Theme.Red, "Offline  Â·  " + e.Status.Replace("Offline: ", ""));
+            if (e.Paused) SetStatus(Theme.Faint, "Paused" + (waiting > 0 ? "  \u00B7  " + waiting + " update" + (waiting == 1 ? "" : "s") + " waiting" : ""));
+            else if (e.Connected) SetStatus(Theme.Accent, "Live  \u00B7  " + e.Status.Replace("Up to date (", "synced ").TrimEnd(')'));
+            else SetStatus(Theme.Red, "Offline  \u00B7  " + e.Status.Replace("Offline: ", ""));
             if (pause.Checked != e.Paused) pause.Checked = e.Paused;
 
             var selected = files.SelectedItem as FileRow;
@@ -455,14 +484,83 @@ namespace SolidSync
             if (again >= 0) files.SelectedIndex = again;
             if (top < files.Items.Count) files.TopIndex = top;
             files.EndUpdate();
+            if (selectActive && !search.HasFocus)
+            {
+                var ai = activeRel == null ? -1 : rows.FindIndex(r => r.Kind == "file" && string.Equals(r.Rel, activeRel, StringComparison.OrdinalIgnoreCase));
+                if (ai >= 0) { files.SelectedIndex = ai; files.TopIndex = Math.Max(0, ai - 2); }
+            }
+            selectActive = false;
+            UpdateStrip(e);
             empty.Text = tabs.Selected == 0
                 ? "No assemblies yet\n\nSave an assembly into the project folder and its parts will appear underneath it."
                 : "Every part is used by an assembly.\n\nParts that aren't in any assembly show up here.";
             if (e.Files().Count == 0) empty.Text = "No files yet\n\nSave SOLIDWORKS files into\n" + e.Cfg.LocalFolder + "\nor click Upload new.";
+            if (q.Length > 0) empty.Text = "No files match “" + q + "”";
             empty.Visible = rows.Count == 0;
             if (empty.Visible) empty.BringToFront(); else files.BringToFront();
             SetActivity(e.Notes());
             UpdateButtons();
+        }
+
+        // ---------------- search and "open now"
+
+        // Every file whose path contains all the words typed, best (name starts with the first word) first.
+        List<FileRow> SearchRows(SyncEngine e, string q)
+        {
+            var tokens = q.ToLowerInvariant().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var hits = new List<FileRow>();
+            foreach (var f in e.Files())
+            {
+                var hay = f.Path.ToLowerInvariant();
+                if (!tokens.All(t => hay.Contains(t))) continue;
+                var have = e.LocalVersion(f.Path);
+                string parent;
+                parentOf.TryGetValue(f.Path, out parent);
+                hits.Add(new FileRow { F = f, Name = Path.GetFileName(f.Path), Rel = f.Path, Have = have, Parent = parent,
+                    State = f.LockedBy == me ? "mine" : f.LockedBy != null ? "other" : have < f.Version ? "update" : "none" });
+            }
+            var first = tokens[0];
+            hits = hits.OrderBy(r => r.Name.ToLowerInvariant().StartsWith(first) ? 0 : 1).ThenBy(r => r.Name).ToList();
+            if (hits.Count > 0) hits.Insert(0, new FileRow { Kind = "section", Section = "RESULTS · " + hits.Count });
+            return hits;
+        }
+
+        void PollOpen()
+        {
+            if (addin == null || addin.Engine == null || last == null) return;
+            string active;
+            var opens = addin.OpenFiles(out active);
+            var sameActive = string.Equals(active, activeRel, StringComparison.OrdinalIgnoreCase);
+            if (sameActive && opens.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).SequenceEqual(openRels.OrderBy(x => x, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase)) return;
+            if (!sameActive) selectActive = true; // jump to it in the list when you switch documents
+            activeRel = active;
+            openRels = opens;
+            RefreshFrom(last);
+        }
+
+        void UpdateStrip(SyncEngine e)
+        {
+            var gap = Controls.Find("stripGap", true);
+            var f = activeRel == null ? null : e.Files().FirstOrDefault(x => string.Equals(x.Path, activeRel, StringComparison.OrdinalIgnoreCase));
+            var show = activeRel != null;
+            strip.Visible = show;
+            foreach (var g in gap) g.Visible = show;
+            if (!show) return;
+            strip.Ext = Path.GetExtension(activeRel).ToLowerInvariant();
+            strip.FileName = Path.GetFileName(activeRel);
+            strip.Who = null;
+            strip.Action.Visible = true;
+            if (f == null) { strip.Detail = "Not uploaded yet"; strip.Action.Visible = false; }
+            else if (f.LockedBy == me) { strip.Detail = "You're editing this · v" + f.Version; strip.Action.Text = "Release"; strip.Action.Primary = false; }
+            else if (f.LockedBy != null) { strip.Detail = f.LockedBy + " is editing this"; strip.Who = f.LockedBy; strip.Action.Visible = false; }
+            else { strip.Detail = "Read-only until you lock it · v" + f.Version; strip.Action.Text = "Lock"; strip.Action.Primary = true; }
+            strip.Invalidate();
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == (Keys.Control | Keys.F)) { search.FocusBox(); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
 
         // ---------------- dialogs
