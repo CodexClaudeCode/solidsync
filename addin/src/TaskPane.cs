@@ -27,7 +27,13 @@ namespace SolidSync
         public Func<string, List<string>> DependencyProvider; // full path -> referenced full paths (set by the add-in)
         readonly SwAddin addin;
         readonly Header header = new Header();
-        readonly GlassTabs tabs = new GlassTabs("Assemblies", "Other parts") { Dock = DockStyle.Top };
+        readonly GlassTabs tabs = new GlassTabs("Assemblies", "Other", "Hidden") { Dock = DockStyle.Top };
+        // files this user tucked away (their own list, per project; everything still syncs)
+        readonly HashSet<string> hidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string hiddenFor;
+        Control mainRow, quietRow, activityCard;
+        IconLink tourLink;
+        bool tourSeen = File.Exists(TourFlag);
         readonly GlassSearch search = new GlassSearch("Search files by name...") { Dock = DockStyle.Top };
         readonly ActiveStrip strip = new ActiveStrip { Dock = DockStyle.Top, Visible = false };
         readonly AlertBanner banner = new AlertBanner { Dock = DockStyle.Top, Visible = false };
@@ -44,7 +50,7 @@ namespace SolidSync
             IntegralHeight = false, DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 21, SelectionMode = SelectionMode.None, TabStop = false,
             AccessibleName = "Activity" };
         readonly GlassToggle pause = new GlassToggle("Pause teammates' updates") { Dock = DockStyle.Bottom };
-        readonly GlassButton lockBtn, releaseBtn, historyBtn;
+        readonly GlassButton lockBtn, releaseBtn, historyBtn, hideBtn;
         readonly List<string> localNotes = new List<string>();
         readonly ToolTip tips = new ToolTip();
         readonly HashSet<string> collapsed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -63,20 +69,30 @@ namespace SolidSync
 
             // actions: three glass buttons + quiet links
             var actions = new Panel { Dock = DockStyle.Top, Height = 78, BackColor = Theme.Backdrop, Padding = new Padding(0, 10, 0, 0) };
-            var main = new TableLayoutPanel { Dock = DockStyle.Top, Height = 36, ColumnCount = 3, BackColor = Theme.Backdrop };
-            for (var i = 0; i < 3; i++) main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.3f));
+            var main = new TableLayoutPanel { Dock = DockStyle.Top, Height = 36, ColumnCount = 4, BackColor = Theme.Backdrop };
+            for (var i = 0; i < 4; i++) main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+            mainRow = main;
             lockBtn = Btn("Lock", "Take the edit lock so you can change and save the selected file", true, (s, e) => WithSelected(addin.LockFromPane));
             releaseBtn = Btn("Release", "Let teammates edit the selected file", false, (s, e) => WithSelected(addin.ReleaseFromPane));
             historyBtn = Btn("History", "Every saved version of the selected file; restore one", false, (s, e) => WithSelected(ShowHistory));
-            foreach (var b in new[] { lockBtn, releaseBtn, historyBtn }) { b.Dock = DockStyle.Fill; b.Margin = new Padding(0, 0, 6, 0); main.Controls.Add(b); }
-            historyBtn.Margin = Padding.Empty;
+            hideBtn = Btn("Hide", "Tuck the selected file into the Hidden tab (Delete key does the same). Nothing is deleted for your team.", false,
+                (s, e) => WithSelected(rel => SetHidden(rel, !hidden.Contains(rel))));
+            foreach (var b in new[] { lockBtn, releaseBtn, historyBtn, hideBtn }) { b.Dock = DockStyle.Fill; b.Margin = new Padding(0, 0, 6, 0); main.Controls.Add(b); }
+            hideBtn.Margin = Padding.Empty;
             var quiet = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 32, Padding = new Padding(0, 4, 0, 0), BackColor = Theme.Backdrop };
-            quiet.Controls.Add(Link("Sync now", "Check the server right away", Theme.IconSync, () => { if (addin != null && addin.Engine != null) addin.Engine.RequestSync(); }));
-            quiet.Controls.Add(Link("Upload new", "Upload files you copied into the project folder", Theme.IconUpload, () =>
+            quietRow = quiet;
+            quiet.Controls.Add(Link("Sync", "Check the server right away", Theme.IconSync, () => { if (addin != null && addin.Engine != null) addin.Engine.RequestSync(); }));
+            quiet.Controls.Add(Link("Upload", "Upload files you copied into the project folder", Theme.IconUpload, () =>
             {
                 if (addin != null && addin.Engine != null) { addin.Engine.RequestUploadNew(); Notice("Uploading new files..."); }
             }));
             quiet.Controls.Add(Link("Settings", "Server, team key, your name, project, folder, autosave", Theme.IconSettings, () => { if (addin != null) OpenSettings(); }));
+            tourLink = Link("Tour", "A quick walk around this panel", (g, r, p) =>
+            {
+                g.DrawEllipse(p, r.X + 1, r.Y + 1, r.Width - 3, r.Height - 3);
+                TextRenderer.DrawText(g, "?", Theme.Label, r, p.Color, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }, StartTour);
+            quiet.Controls.Add(tourLink);
             actions.Controls.Add(quiet);
             actions.Controls.Add(main);
 
@@ -115,6 +131,7 @@ namespace SolidSync
                 if (row == null) return;
                 if (row.Expandable && ((e.KeyCode == Keys.Left && row.Expanded) || (e.KeyCode == Keys.Right && !row.Expanded))) { Toggle(row); e.Handled = true; }
                 if (e.KeyCode == Keys.Enter && row.Rel != null && addin != null) addin.OpenFromPane(row.Rel);
+                if (e.KeyCode == Keys.Delete && row.Kind == "file" && row.Rel != null) { SetHidden(row.Rel, !hidden.Contains(row.Rel)); e.Handled = true; }
             };
             files.Resize += (s, e) => files.Invalidate();
             var menu = new ContextMenuStrip { ShowImageMargin = false };
@@ -124,6 +141,8 @@ namespace SolidSync
             menu.Items.Add("Ask to release", null, (s, e) => WithSelected(AskRelease));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("History...", null, (s, e) => WithSelected(ShowHistory));
+            var hideItem = menu.Items.Add("Hide from list", null, (s, e) => WithSelected(rel => SetHidden(rel, !hidden.Contains(rel))));
+            menu.Opening += (s, e) => { var rel = Selected; hideItem.Text = rel != null && hidden.Contains(rel) ? "Unhide" : "Hide from list"; };
             files.ContextMenuStrip = menu;
             search.QueryChanged += (s, e) => { if (last != null) RefreshFrom(last); };
             strip.Action.Click += (s, e) =>
@@ -149,6 +168,8 @@ namespace SolidSync
 
             // activity card
             var activityCard = new GlassPanel { Dock = DockStyle.Bottom, Height = 136, Padding = new Padding(14, 10, 12, 12) };
+            this.activityCard = activityCard;
+            Resize += (s, e) => { if (tourStep >= 0) ShowStep(tourStep); };
             var actTitle = new Label { Text = "ACTIVITY", Dock = DockStyle.Top, Height = 20, ForeColor = Theme.Muted, Font = Theme.Label,
                 BackColor = Theme.Card, TextAlign = ContentAlignment.TopLeft };
             activity.DrawItem += DrawActivity;
@@ -223,7 +244,8 @@ namespace SolidSync
         // Builds both tabs: [0] assemblies (and drawings) with their parts nested, [1] files no assembly uses.
         List<FileRow>[] BuildRows(SyncEngine e)
         {
-            var byKey = e.Files().ToDictionary(f => f.Path.ToLowerInvariant(), f => f);
+            LoadHidden(e.Cfg.ProjectId);
+            var byKey = e.Files().Where(f => !hidden.Contains(f.Path)).ToDictionary(f => f.Path.ToLowerInvariant(), f => f);
             Func<ServerFile, FileRow> row = f =>
             {
                 var have = e.LocalVersion(f.Path);
@@ -240,6 +262,7 @@ namespace SolidSync
                 {
                     var rel = e.Rel(dep);
                     if (rel == null) { list.Add("!" + dep); continue; } // used from outside the project folder
+                    if (hidden.Contains(rel)) continue;
                     if (!list.Contains(rel, StringComparer.OrdinalIgnoreCase)) list.Add(rel);
                     used.Add(rel);
                     if (!parentOf.ContainsKey(rel)) parentOf[rel] = Path.GetFileName(f.Path);
@@ -288,7 +311,118 @@ namespace SolidSync
             }
 
             var loose = byKey.Values.Where(f => !IsContainer(f.Path) && !used.Contains(f.Path)).OrderBy(f => f.Path).Select(row).ToList();
-            return new[] { tree, loose };
+            var gone = e.Files().Where(f => hidden.Contains(f.Path)).OrderBy(f => f.Path).Select(row).ToList();
+            return new[] { tree, loose, gone };
+        }
+
+        // ---------------- hide / unhide
+
+        static string HiddenFile(string project)
+        {
+            var bad = Path.GetInvalidFileNameChars();
+            return Path.Combine(Util.AppDir, "hidden-" + new string(project.Select(c => bad.Contains(c) ? '_' : c).ToArray()) + ".txt");
+        }
+
+        void LoadHidden(string project)
+        {
+            if (hiddenFor == project) return;
+            hiddenFor = project;
+            hidden.Clear();
+            try
+            {
+                if (File.Exists(HiddenFile(project)))
+                    foreach (var l in File.ReadAllLines(HiddenFile(project))) if (l.Trim().Length > 0) hidden.Add(l.Trim());
+            }
+            catch (IOException) { }
+        }
+
+        void SetHidden(string rel, bool hide)
+        {
+            if (hide) hidden.Add(rel); else hidden.Remove(rel);
+            try { Directory.CreateDirectory(Util.AppDir); File.WriteAllLines(HiddenFile(hiddenFor), hidden.ToArray()); }
+            catch (Exception ex) { Util.Log("hidden list save failed: " + ex.Message); }
+            if (last != null) RefreshFrom(last);
+        }
+
+        // ---------------- guided tour
+
+        static string TourFlag { get { return Path.Combine(Util.AppDir, "tour-done"); } }
+        readonly List<Panel> frame = new List<Panel>();
+        List<Tuple<Control, string, string>> tour;
+        GlassPanel tourCard;
+        Label tourTitle, tourBody;
+        GlassButton tourBack, tourNext, tourSkip;
+        int tourStep = -1;
+
+        public void StartTour()
+        {
+            tour = new List<Tuple<Control, string, string>>
+            {
+                Tuple.Create<Control, string, string>(header, "Status", "Live means you're connected. Initials show which teammates are online right now."),
+                Tuple.Create<Control, string, string>(mainRow, "Your actions", "Lock a file before you edit it. Release when you're done. History shows past versions. Hide tucks a file away."),
+                Tuple.Create<Control, string, string>(quietRow, "Quick links", "Sync checks the server now. Upload adds files you copied in. Settings is for sign-in and your project."),
+                Tuple.Create<Control, string, string>(tabs, "Three views", "Assemblies has their parts inside. Other is parts no assembly uses. Hidden holds files you tucked away."),
+                Tuple.Create<Control, string, string>(search, "Search", "Type part of a name to find it fast, even in a huge assembly. Ctrl+F jumps here."),
+                Tuple.Create<Control, string, string>(files, "Your files", "Double-click to open. Right-click for more. Initials on a file mean a teammate has it open."),
+                Tuple.Create<Control, string, string>(activityCard, "Activity", "Saves, locks and updates from your team show up here."),
+                Tuple.Create<Control, string, string>(pause, "Pause updates", "Switch on to stop teammates' changes reloading while you work. Switch off to catch up."),
+                Tuple.Create<Control, string, string>(tourLink, "That's it", "Click Tour whenever you want to see this again.")
+            };
+            if (tourCard == null) BuildTourCard();
+            ShowStep(0);
+        }
+
+        void BuildTourCard()
+        {
+            for (var i = 0; i < 4; i++) { var f = new Panel { BackColor = Theme.Red, Visible = false }; frame.Add(f); Controls.Add(f); }
+            tourCard = new GlassPanel { Visible = false, Height = 150 };
+            tourTitle = new Label { Left = 14, Top = 10, Height = 22, Font = Theme.Bold, ForeColor = Theme.Text, BackColor = Theme.Card };
+            tourBody = new Label { Left = 14, Top = 36, Height = 62, ForeColor = Theme.Muted, BackColor = Theme.Card };
+            tourSkip = new GlassButton("Skip", false) { Size = new Size(64, 32) };
+            tourBack = new GlassButton("Back", false) { Size = new Size(64, 32) };
+            tourNext = new GlassButton("Next", true) { Size = new Size(76, 32) };
+            tourSkip.Click += (s, e) => EndTour();
+            tourBack.Click += (s, e) => ShowStep(tourStep - 1);
+            tourNext.Click += (s, e) => { if (tourStep >= tour.Count - 1) EndTour(); else ShowStep(tourStep + 1); };
+            foreach (Control c in new Control[] { tourTitle, tourBody, tourSkip, tourBack, tourNext }) tourCard.Controls.Add(c);
+            Controls.Add(tourCard);
+        }
+
+        void ShowStep(int i)
+        {
+            if (tour == null || tourCard == null) return;
+            tourStep = Math.Max(0, Math.Min(tour.Count - 1, i));
+            var t = tour[tourStep];
+            tourTitle.Text = (tourStep + 1) + " / " + tour.Count + "    " + t.Item2;
+            tourBody.Text = t.Item3;
+            tourNext.Text = tourStep == tour.Count - 1 ? "Done" : "Next";
+            tourBack.Enabled = tourStep > 0;
+
+            var r = RectangleToClient(t.Item1.RectangleToScreen(t.Item1.ClientRectangle));
+            r.Inflate(3, 3);
+            var edges = new[] { new Rectangle(r.X, r.Y, r.Width, 2), new Rectangle(r.X, r.Bottom - 2, r.Width, 2),
+                new Rectangle(r.X, r.Y, 2, r.Height), new Rectangle(r.Right - 2, r.Y, 2, r.Height) };
+            for (var k = 0; k < 4; k++) { frame[k].Bounds = edges[k]; frame[k].Visible = true; frame[k].BringToFront(); }
+
+            var w = Math.Max(200, Width - 20);
+            var y = r.Y + r.Height / 2 < Height / 2 ? r.Bottom + 8 : r.Top - tourCard.Height - 8;
+            y = Math.Max(4, Math.Min(Height - tourCard.Height - 4, y));
+            tourCard.SetBounds(10, y, w, tourCard.Height);
+            tourTitle.Width = tourBody.Width = w - 28;
+            tourNext.Location = new Point(w - 14 - tourNext.Width, tourCard.Height - 44);
+            tourBack.Location = new Point(tourNext.Left - 6 - tourBack.Width, tourNext.Top);
+            tourSkip.Location = new Point(14, tourNext.Top);
+            tourCard.Visible = true;
+            tourCard.BringToFront();
+            tourNext.Focus();
+        }
+
+        void EndTour()
+        {
+            tourStep = -1;
+            foreach (var f in frame) f.Visible = false;
+            if (tourCard != null) tourCard.Visible = false;
+            try { Directory.CreateDirectory(Util.AppDir); File.WriteAllText(TourFlag, "seen"); } catch (IOException) { }
         }
 
         void Toggle(FileRow row)
@@ -421,6 +555,9 @@ namespace SolidSync
         {
             var row = files.SelectedItem as FileRow;
             var real = row != null && row.Kind == "file" && row.F != null;
+            hideBtn.Text = tabs.Selected == 2 ? "Unhide" : "Hide";
+            hideBtn.Enabled = row != null && row.Kind == "file" && row.Rel != null;
+            hideBtn.Invalidate();
             lockBtn.Enabled = real && (row.State == "none" || row.State == "update");
             releaseBtn.Enabled = real && row.State == "mine";
             historyBtn.Enabled = real;
@@ -464,7 +601,7 @@ namespace SolidSync
             header.Online = new List<string>();
             SetStatus(Theme.Red, "Not set up: " + problem);
             files.Items.Clear();
-            tabs.Counts[0] = tabs.Counts[1] = 0;
+            tabs.Counts[0] = tabs.Counts[1] = tabs.Counts[2] = 0;
             tabs.Invalidate();
             empty.Text = "Connect to your team\n\nOpen Settings and enter the server address and team key your admin gave you.";
             empty.Visible = true;
@@ -482,6 +619,7 @@ namespace SolidSync
             var both = BuildRows(e);
             tabs.Counts[0] = both[0].Count(r => r.Kind == "file" && r.Depth == 0);
             tabs.Counts[1] = both[1].Count;
+            tabs.Counts[2] = both[2].Count;
             tabs.Invalidate();
             var q = search.Query;
             var rows = q.Length > 0 ? SearchRows(e, q) : both[tabs.Selected];
@@ -511,10 +649,13 @@ namespace SolidSync
             }
             selectActive = false;
             UpdateStrip(e);
+            if (!tourSeen && IsHandleCreated) { tourSeen = true; BeginInvoke(new Action(StartTour)); }
             empty.Text = tabs.Selected == 0
                 ? "No assemblies yet\n\nSave an assembly into the project folder and its parts will appear underneath it."
-                : "Every part is used by an assembly.\n\nParts that aren't in any assembly show up here.";
-            if (e.Files().Count == 0) empty.Text = "No files yet\n\nSave SOLIDWORKS files into\n" + e.Cfg.LocalFolder + "\nor click Upload new.";
+                : tabs.Selected == 1
+                ? "Every part is used by an assembly.\n\nParts that aren't in any assembly show up here."
+                : "Nothing hidden\n\nSelect a file and click Hide (or press Delete) to tuck it away here.";
+            if (e.Files().Count == 0 && tabs.Selected != 2) empty.Text = "No files yet\n\nSave SOLIDWORKS files into\n" + e.Cfg.LocalFolder + "\nor click Upload new.";
             if (q.Length > 0) empty.Text = "No files match “" + q + "”";
             empty.Visible = rows.Count == 0;
             if (empty.Visible) empty.BringToFront(); else files.BringToFront();
@@ -532,7 +673,7 @@ namespace SolidSync
             foreach (var f in e.Files())
             {
                 var hay = f.Path.ToLowerInvariant();
-                if (!tokens.All(t => hay.Contains(t))) continue;
+                if (!tokens.All(t => hay.Contains(t)) || hidden.Contains(f.Path)) continue;
                 var have = e.LocalVersion(f.Path);
                 string parent;
                 parentOf.TryGetValue(f.Path, out parent);

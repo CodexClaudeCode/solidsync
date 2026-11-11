@@ -36,6 +36,7 @@ $form.FormBorderStyle = 'None'; $form.StartPosition = 'Manual'; $form.Location =
 $form.ClientSize = New-Object System.Drawing.Size(340, 900); $form.TopMost = $true; $form.ShowInTaskbar = $false
 $ctl = [SolidSync.TaskPaneControl]::new([SolidSync.SwAddin]$null)
 $ctl.Dock = 'Fill'; $form.Controls.Add($ctl)
+$ctl.GetType().GetField('tourSeen', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($ctl, $true)   # no auto-tour in plain shots
 # Stand-in for SOLIDWORKS' dependency lookup: the assembly uses Axle + Plate, plus a made-up part outside the project folder.
 $ctl.DependencyProvider = [Func[string, System.Collections.Generic.List[string]]] {
   param($full)
@@ -76,6 +77,13 @@ $t.GetField('activeRel', $bf).SetValue($ctl, 'Plate.SLDPRT')
 $ctl.RefreshFrom($engine); $ctl.ShowAlert('nudge', 'Axle.SLDPRT', 'Bob')
 [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400; [System.Windows.Forms.Application]::DoEvents()
 $g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save((Join-Path $PSScriptRoot 'preview-5.png'))
+# sixth shot: guided tour, step 2 (hide the Axle part first so the Hidden tab has something)
+$ctl.GetType().GetMethod('SetHidden', $bf).Invoke($ctl, @('Axle.SLDPRT', $true))
+$tabsCtl.GetType().GetProperty('Selected').SetValue($tabsCtl, 2)
+$ctl.StartTour(); $ctl.GetType().GetMethod('ShowStep', $bf).Invoke($ctl, @(1))
+[System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400; [System.Windows.Forms.Application]::DoEvents()
+$g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save((Join-Path $PSScriptRoot 'preview-6.png'))
+$ctl.GetType().GetMethod('SetHidden', $bf).Invoke($ctl, @('Axle.SLDPRT', $false))
 $form.Close()
 
 try { $bob.Unlock('Plate.SLDPRT') } catch { }
