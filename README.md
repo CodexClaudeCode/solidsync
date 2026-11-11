@@ -30,7 +30,13 @@ Set `SOLIDWORKS_DIR` if SOLIDWORKS isn't in `C:\Program Files\SOLIDWORKS Corp\SO
 
 ## 3. Use it
 
-In the SolidSync pane click **Settings**: server URL, team key, your name, a project id (e.g. `go-kart`) and the local folder that holds the project. If the project doesn't exist you're asked to create it.
+In the SolidSync pane click **Settings**:
+- **Account:** server URL, email and password. First time, tick *Create a new account* and also enter your name and the team's **sign-up code** (the server prints it on first start and keeps it in `server/teamkey.txt`). The first account becomes the admin.
+- **Project:** a project id (e.g. `go-kart`), its **project password** and the local folder. If the project doesn't exist you're asked to create it as an encrypted project.
+
+**Encryption:** files are encrypted on each PC (AES-256-CBC + HMAC-SHA256, key from the project password via PBKDF2, 200k rounds) before upload. The server stores only ciphertext and never sees the project password, so the host can't read the files. File names, versions and who's editing stay visible (locks need them). If everyone forgets the project password the server copies can't be recovered.
+
+**Accounts:** passwords are hashed with scrypt on the server; the add-in stores only a session token and the project password, both protected with Windows DPAPI. Admins can list and remove users (`GET/DELETE /auth/users`).
 
 - Files you don't hold the lock for are read-only. Start editing one (or click **Lock**) and SolidSync takes the lock and makes it editable. If a teammate has it, you get told who.
 - Saving uploads the file. Teammates get it within seconds; if it's open in their SOLIDWORKS it reloads.
@@ -42,7 +48,7 @@ In the SolidSync pane click **Settings**: server URL, team key, your name, a pro
 
 ## API (server)
 
-All `/api` calls need headers `X-Team-Key` and `X-User`.
+`POST /auth/register {email,password,name,teamCode}` and `POST /auth/login {email,password}` return a session token. All `/api` calls need `Authorization: Bearer <token>`; the user's name comes from the account. Uploads of encrypted projects send `chash` (a keyed content id); `GET /api/projects/:pid/meta` returns the project's public salt and password check.
 
 | Call | Does |
 |---|---|
@@ -56,5 +62,4 @@ All `/api` calls need headers `X-Team-Key` and `X-User`.
 
 ## Not in V1
 
-Deleting/renaming files doesn't sync. No rollback button yet (history is on the server). No per-user accounts (one shared team key).
-Planned: V2 who's-online + colored parts + history in the add-in; V3 web viewer, comments, quick assembly locks.
+Deleting/renaming files doesn't sync. No per-project membership (any account can open any project it knows the password of). The dev scripts in `server/dev` (`bob-cad.ps1`, `bob.mjs`) only work on unencrypted projects.

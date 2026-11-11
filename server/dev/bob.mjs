@@ -8,7 +8,19 @@
 import fs from 'node:fs';
 
 const BASE = process.env.SOLIDSYNC_URL || 'http://localhost:8090';
-const KEY = process.env.SOLIDSYNC_TEAM_KEY || fs.readFileSync(new URL('../teamkey.txt', import.meta.url), 'utf8').trim();
+const CODE = process.env.SOLIDSYNC_TEAM_KEY || fs.readFileSync(new URL('../teamkey.txt', import.meta.url), 'utf8').trim(); // sign-up code
+const tokens = {};
+// Dev accounts: <name>@dev.test, created on first use. Works on unencrypted projects only (this script doesn't encrypt).
+async function token(user) {
+  if (tokens[user]) return tokens[user];
+  const email = `${user.toLowerCase()}@dev.test`, password = 'dev-account-pass-1';
+  const post = (p, b) => fetch(BASE + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+  let r = await post('/auth/login', { email, password });
+  if (r.status !== 200) r = await post('/auth/register', { email, password, name: user, teamCode: CODE });
+  const j = await r.json();
+  if (!j.token) throw new Error(`can't sign in as ${user}: ${j.error}`);
+  return (tokens[user] = j.token);
+}
 const USER = process.env.SOLIDSYNC_USER || 'Bob';
 const P = `${BASE}/api/projects/demo`;
 const TEST = new URL('../../test-project/', import.meta.url);
@@ -16,7 +28,7 @@ const TEST = new URL('../../test-project/', import.meta.url);
 async function call(method, url, body, user = USER) {
   const raw = Buffer.isBuffer(body);
   const res = await fetch(url, { method, body: raw ? body : body && JSON.stringify(body),
-    headers: { 'X-Team-Key': KEY, 'X-User': user, 'Content-Type': raw ? 'application/octet-stream' : 'application/json' } });
+    headers: { Authorization: `Bearer ${await token(user)}`, 'Content-Type': raw ? 'application/octet-stream' : 'application/json' } });
   const ct = res.headers.get('content-type') || '';
   const out = ct.includes('json') ? await res.json() : Buffer.from(await res.arrayBuffer());
   if (!res.ok) throw new Error(`${method} ${url} -> ${res.status} ${JSON.stringify(out)}`);

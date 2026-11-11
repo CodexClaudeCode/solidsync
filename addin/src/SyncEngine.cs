@@ -47,6 +47,8 @@ namespace SolidSync
         Thread worker;
         volatile bool stopping, uploadNew;
         string lastLoggedStatus;
+        Vault vault;           // null for an unencrypted (older) project
+        bool vaultReady;
 
         public bool Connected;
         public string Status = "Starting...";
@@ -151,9 +153,11 @@ namespace SolidSync
                 }
                 Status = "Up to date (" + DateTime.Now.ToString("HH:mm:ss") + ")";
             }
+            catch (VaultException e) { Status = e.Message + ": open Settings"; }
             catch (ApiException e)
             {
-                Status = e.Status == 404 ? "Project '" + Cfg.ProjectId + "' not found on server" : "Server error: " + e.Message;
+                Status = e.Status == 404 ? "Project '" + Cfg.ProjectId + "' not found on server"
+                    : e.Status == 401 ? "Signed out: open Settings and sign in again" : "Server error: " + e.Message;
             }
             catch (WebException e) { Status = "Offline: " + e.Message; }
             catch (Exception e) { Status = "Sync error: " + e.Message; Util.Log("sync: " + e); }
@@ -175,8 +179,22 @@ namespace SolidSync
 
         // ---------------- sync
 
+        // Opens the project's encryption on first use. A wrong project password throws VaultException and nothing syncs.
+        void EnsureVault()
+        {
+            if (vaultReady) return;
+            var meta = api.ProjectMeta();
+            var salt = meta["salt"] as string;
+            if (salt != null) vault = Vault.Open(Cfg.ProjectPassword, salt, (string)meta["check"]);
+            vaultReady = true;
+        }
+
+        // Content id: a keyed hash for encrypted projects (the server never sees plaintext or its plain hash), SHA-256 otherwise.
+        string Id(byte[] data) { return vault != null ? vault.Id(data) : Util.Sha256(data); }
+
         void SyncNow(bool includeNew)
         {
+            EnsureVault();
             var listedAt = DateTime.UtcNow;
             var resp = api.ListFiles();
             var srv = new Dictionary<string, ServerFile>();
@@ -229,7 +247,7 @@ namespace SolidSync
                 byte[] data;
                 try { data = Util.ReadShared(full); }
                 catch (IOException) { continue; } // being written right now; next round
-                var hash = Util.Sha256(data);
+                var hash = Id(data);
                 if (st != null && hash == st.Hash) { Track(key, st.Version, hash, fi); continue; } // only timestamp changed
                 if (sf != null && hash == sf.Hash) { Track(key, sf.Version, hash, fi); continue; }
                 if (st != null && hash == st.ConflictHash) continue; // already copied aside; download pass replaces it
@@ -242,7 +260,7 @@ namespace SolidSync
                 }
                 try
                 {
-                    var r = api.Upload(rel, data, baseVersion);
+                    var r = api.Upload(rel, vault != null ? vault.Encrypt(data) : data, baseVersion, vault != null ? hash : null);
                     Track(key, Convert.ToInt32(r["version"]), hash, fi);
                     srv[key] = new ServerFile { Path = (string)r["path"], Version = Convert.ToInt32(r["version"]), Hash = hash,
                         Author = Cfg.UserName, LockedBy = sf != null ? sf.LockedBy : null,
@@ -298,7 +316,9 @@ namespace SolidSync
             try
             {
                 api.Download(sf.Path, tmp);
-                if (Util.Sha256(File.ReadAllBytes(tmp)) != sf.Hash) { Util.Log("hash mismatch downloading " + sf.Path); return; }
+                var plain = File.ReadAllBytes(tmp);
+                if (vault != null) { plain = vault.Decrypt(plain); File.WriteAllBytes(tmp, plain); }
+                if (Id(plain) != sf.Hash) { Util.Log("hash mismatch downloading " + sf.Path); return; }
                 Directory.CreateDirectory(Path.GetDirectoryName(full));
                 if (exists) File.SetAttributes(full, File.GetAttributes(full) & ~FileAttributes.ReadOnly);
                 try { File.Copy(tmp, full, true); }

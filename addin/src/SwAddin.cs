@@ -117,7 +117,7 @@ namespace SolidSync
                 Ui.ShowSetupNeeded(problem);
                 return;
             }
-            Util.Log("starting sync: " + Cfg.UserName + " @ " + Cfg.ServerUrl + " project " + Cfg.ProjectId + " folder " + Cfg.LocalFolder);
+            Util.Log("starting sync: " + Cfg.UserName + " (" + Cfg.Email + ") @ " + Cfg.ServerUrl + " project " + Cfg.ProjectId + " folder " + Cfg.LocalFolder);
             Engine = new SyncEngine(Cfg);
             var e = Engine;
             e.Changed += () => Ui.Post(() => { if (Engine == e) Ui.RefreshFrom(e); });

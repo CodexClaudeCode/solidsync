@@ -28,8 +28,7 @@ namespace SolidSync
         {
             var r = (HttpWebRequest)WebRequest.Create(url);
             r.Method = method;
-            r.Headers["X-Team-Key"] = cfg.TeamKey;
-            r.Headers["X-User"] = cfg.UserName;
+            r.Headers["Authorization"] = "Bearer " + cfg.Token;
             r.Timeout = 30000;
             r.ReadWriteTimeout = 300000;
             return r;
@@ -67,10 +66,24 @@ namespace SolidSync
                 return Util.Json.Deserialize<Dictionary<string, object>>(sr.ReadToEnd());
         }
 
-        public Dictionary<string, object> CreateProject(string id)
+        // Sign in (register = false) or create an account (register = true). No session needed yet. Returns token, email, name.
+        public static Dictionary<string, object> Auth(string serverUrl, bool register, string email, string password, string name, string teamCode)
         {
-            return SendJson(Req("POST", Root), new Dictionary<string, object> { { "id", id } });
+            var r = (HttpWebRequest)WebRequest.Create(serverUrl.TrimEnd('/') + "/auth/" + (register ? "register" : "login"));
+            r.Method = "POST";
+            r.Timeout = 30000;
+            var body = new Dictionary<string, object> { { "email", email }, { "password", password } };
+            if (register) { body["name"] = name; body["teamCode"] = teamCode; }
+            return SendJson(r, body);
         }
+
+        public Dictionary<string, object> CreateProject(string id, string salt, string check)
+        {
+            return SendJson(Req("POST", Root), new Dictionary<string, object> { { "id", id }, { "salt", salt }, { "check", check } });
+        }
+
+        // Encryption parameters of the project: salt and check are null for an unencrypted (older) project.
+        public Dictionary<string, object> ProjectMeta() { return SendJson(Req("GET", Proj("/meta")), null); }
 
         public Dictionary<string, object> ListFiles() { return SendJson(Req("GET", Proj("/files")), null); }
 
@@ -82,9 +95,9 @@ namespace SolidSync
                 src.CopyTo(dst);
         }
 
-        public Dictionary<string, object> Upload(string path, byte[] data, int baseVersion)
+        public Dictionary<string, object> Upload(string path, byte[] data, int baseVersion, string contentId)
         {
-            var r = Req("PUT", Proj("/file?path=" + Q(path) + "&baseVersion=" + baseVersion));
+            var r = Req("PUT", Proj("/file?path=" + Q(path) + "&baseVersion=" + baseVersion + (contentId != null ? "&chash=" + contentId : "")));
             using (var resp = Send(r, data, "application/octet-stream"))
             using (var sr = new StreamReader(resp.GetResponseStream()))
                 return Util.Json.Deserialize<Dictionary<string, object>>(sr.ReadToEnd());

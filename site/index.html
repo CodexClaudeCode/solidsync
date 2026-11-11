@@ -60,12 +60,14 @@
 
   <section>
     <h2>Connect to your team</h2>
-    <p>In the SolidSync panel click <b>Settings</b>. Your team admin gives you the first two values. They're private, so they're not on this page.</p>
+    <p>In the SolidSync panel click <b>Settings</b>. Your team admin gives you the server address, the sign-up code and the project password. They're private, so they're not on this page.</p>
+    <p><b>First time:</b> tick <b>Create a new account</b>, enter your name, email, a password and the sign-up code. <b>After that</b> just enter your email and password. You stay signed in on that PC.</p>
     <table>
       <tr><th>Server URL</th><td>The address of your team's server, e.g. <code>https://something.trycloudflare.com</code></td></tr>
-      <tr><th>Team key</th><td>Your team's shared secret</td></tr>
-      <tr><th>Your name</th><td>What teammates see when you're editing a file</td></tr>
+      <tr><th>Email, password</th><td>Your own account. Your name (shown to teammates while you edit) comes from it, so nobody can pretend to be you.</td></tr>
+      <tr><th>Sign-up code</th><td>Only for creating your account: proves you were invited.</td></tr>
       <tr><th>Project</th><td>Short name, letters/numbers/dashes, e.g. <code>go-kart</code>. Everyone on the project uses the same one.</td></tr>
+      <tr><th>Project password</th><td>Encrypts the project's files on your PC before they upload, so even the server's owner can't read them. Everyone on the project uses the same one. <b>If everyone forgets it, the server copies can't be recovered.</b></td></tr>
       <tr><th>Local folder</th><td>An empty folder (or the project folder) on your PC. SolidSync only ever touches files inside it.</td></tr>
       <tr><th>Autosave</th><td>On by default. Untick it if you only want to save when you press Ctrl+S.</td></tr>
     </table>
@@ -93,7 +95,7 @@
     <h2>Run the team server (admin only)</h2>
     <p>One always-on Windows PC runs the server. It needs <a href="https://nodejs.org/">Node.js</a> 22 or newer.</p>
     <ol>
-      <li>Double-click <code>server\start-server.cmd</code>. The first time, it creates a random <b>team key</b> and prints it. Send it to teammates privately, never in public chats or on websites.</li>
+      <li>Double-click <code>server\start-server.cmd</code>. The first time, it creates a random <b>sign-up code</b> and prints it. Send it to teammates privately, never in public chats or on websites. The first person to create an account becomes the admin and can remove people later.</li>
       <li>To let teammates connect over the internet, run a tunnel on the same PC:
           <code>cloudflared tunnel --url http://localhost:8090</code><br>
           It prints an <code>https://…trycloudflare.com</code> address. That's the Server URL for everyone, including you.</li>
@@ -106,7 +108,7 @@
     <h3>The panel says "Not set up"</h3>
     <p>Open <b>Settings</b> and fill in every field. The local folder must exist.</p>
     <h3>The panel says "Not live" / "Offline"</h3>
-    <p>Check the Server URL (including <code>https://</code>), that the admin's server and tunnel are running, and that the team key is exactly right.</p>
+    <p>Check the Server URL (including <code>https://</code>), that the admin's server and tunnel are running, and that you're signed in. <b>"Wrong project password"</b> means the project password doesn't match; ask a teammate for it.</p>
     <h3>"A journal file could not be created. Auto recover will not work."</h3>
     <p>A hidden SOLIDWORKS is still running from before. Close SOLIDWORKS, end any remaining <code>SLDWORKS.exe</code> in Task Manager, then start it again.</p>
     <h3>A file stays read-only after Lock</h3>

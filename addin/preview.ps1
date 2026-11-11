@@ -6,7 +6,12 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Path (Join-Path $PSScriptRoot 'bin\SolidSync.Addin.dll')
 $key = (Get-Content (Join-Path $PSScriptRoot '..\server\teamkey.txt') -Raw).Trim()
 $dir = (New-Item -ItemType Directory -Force (Join-Path $PSScriptRoot '..\test-preview')).FullName
-function Cfg($user) { $c = New-Object SolidSync.Config; $c.ServerUrl = $Url; $c.TeamKey = $key; $c.UserName = $user; $c.ProjectId = 'demo'; $c.LocalFolder = $dir; $c }
+function Cfg($user) {
+  $c = New-Object SolidSync.Config; $c.ServerUrl = $Url; $c.ProjectId = 'demo'; $c.LocalFolder = $dir
+  $mail = "$user@preview.test"
+  try { $r = [SolidSync.Api]::Auth($Url, $true, $mail, 'preview-pass-123', $user, $key) } catch { $r = [SolidSync.Api]::Auth($Url, $false, $mail, 'preview-pass-123', $null, $null) }
+  $c.Token = $r['token']; $c.UserName = $r['name']; $c.Email = $mail; $c
+}
 
 $bob = New-Object SolidSync.Api (Cfg 'Bob')
 $engine = New-Object SolidSync.SyncEngine (Cfg 'Preview')

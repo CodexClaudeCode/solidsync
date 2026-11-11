@@ -3,17 +3,28 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { WebSocket as WS } from 'ws';
 import { createApp, normPath, LOCK_MS } from '../src/app.js';
 
-const KEY = 'test-key';
+const KEY = 'test-code';
 let clock = 1_800_000_000_000;
 let base, server, sweep, dataDir;
+const tokens = {}; // name -> session token
+
+async function register(name, email = `${name}@example.com`, password = 'correct horse battery') {
+  const res = await fetch(`${base}/auth/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password, name, teamCode: KEY }) });
+  const body = await res.json();
+  if (res.status === 201) tokens[name] = body.token;
+  return { status: res.status, body };
+}
 
 before(async () => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solidsync-'));
   ({ server, sweep } = createApp({ teamKey: KEY, dataDir, now: () => clock }));
   await new Promise((r) => server.listen(0, r));
   base = `http://127.0.0.1:${server.address().port}`;
+  for (const n of ['alice', 'bob', 'carol']) await register(n);
   await api('alice', 'POST', '/api/projects', { id: 'demo' });
 });
 after(async () => {
@@ -23,11 +34,11 @@ after(async () => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-async function api(user, method, url, body, key = KEY) {
+async function api(user, method, url, body, token = tokens[user]) {
   const raw = Buffer.isBuffer(body);
   const res = await fetch(base + url, {
     method,
-    headers: { 'X-Team-Key': key, 'X-User': user, ...(body && !raw ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body && !raw ? { 'Content-Type': 'application/json' } : {}) },
     body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
   });
   const ct = res.headers.get('content-type') || '';
@@ -36,10 +47,57 @@ async function api(user, method, url, body, key = KEY) {
 const put = (user, p, baseVersion, data) =>
   api(user, 'PUT', `/api/projects/demo/file?path=${encodeURIComponent(p)}&baseVersion=${baseVersion}`, Buffer.from(data));
 
-test('rejects a bad team key and a missing user', async () => {
-  assert.equal((await api('alice', 'GET', '/api/projects', undefined, 'wrong')).status, 401);
-  assert.equal((await api('', 'GET', '/api/projects')).status, 400);
+test('accounts: sign-up needs the code, logins are checked, names come from the account', async () => {
+  assert.equal((await api('alice', 'GET', '/api/projects', undefined, 'not-a-token')).status, 401);
+  assert.equal((await api('x', 'GET', '/api/projects', undefined, null)).status, 401);
   assert.equal((await api('alice', 'GET', '/api/projects/nope/files')).status, 404);
+  const post = (url, body) => fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal((await post('/auth/register', { email: 'e@x.com', password: 'longenough', name: 'eve', teamCode: 'guess' })).status, 403);
+  assert.equal((await register('alice2', 'alice@example.com')).status, 409, 'duplicate email');
+  assert.equal((await register('ALICE', 'other@example.com')).status, 409, 'duplicate name, any case');
+  assert.equal((await register('dave', 'dave@example.com', 'short')).status, 400);
+  assert.equal((await post('/auth/login', { email: 'alice@example.com', password: 'wrong password!' })).status, 401);
+  const ok = await (await post('/auth/login', { email: 'ALICE@example.com', password: 'correct horse battery' })).json();
+  assert.equal(ok.name, 'alice');
+  assert.equal(ok.isAdmin, true, 'first account is the admin');
+  assert.equal((await api('bob', 'GET', '/auth/users')).status, 403);
+  // whoever the token belongs to is who they act as
+  await api('bob', 'POST', '/api/projects', { id: 'whoami' });
+  const up = await api('bob', 'PUT', '/api/projects/whoami/file?path=a.sldprt&baseVersion=0', Buffer.from('x'));
+  assert.equal(up.body.author, 'bob');
+});
+
+test('too many wrong passwords get throttled', async () => {
+  const post = () => fetch(base + '/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'carol@example.com', password: 'wrong password!' }) });
+  for (let i = 0; i < 8; i++) assert.equal((await post()).status, 401);
+  assert.equal((await post()).status, 429);
+  clock += 11 * 60_000;
+  assert.equal((await post()).status, 401);
+});
+
+test('admin can remove a user: sessions die and locks free', async () => {
+  await register('mallory');
+  await api('mallory', 'POST', '/api/projects/whoami/lock', { path: 'a.sldprt' });
+  assert.equal((await api('alice', 'GET', '/auth/users')).body.users.length >= 4, true);
+  assert.equal((await api('alice', 'DELETE', '/auth/users?email=mallory@example.com')).status, 200);
+  assert.equal((await api('mallory', 'GET', '/api/projects')).status, 401);
+  assert.equal((await api('bob', 'POST', '/api/projects/whoami/lock', { path: 'a.sldprt' })).status, 200);
+  assert.equal((await api('alice', 'DELETE', '/auth/users?email=alice@example.com')).status, 400, "can't remove yourself");
+});
+
+test('encrypted projects: salt/check are stored, content id decides "unchanged", server keeps only ciphertext', async () => {
+  const mk = await api('alice', 'POST', '/api/projects', { id: 'secret', salt: 'c2FsdHNhbHRzYWx0cw==', check: 'Y2hlY2s=' });
+  assert.equal(mk.status, 201);
+  assert.deepEqual((await api('bob', 'GET', '/api/projects/secret/meta')).body, { id: 'secret', salt: 'c2FsdHNhbHRzYWx0cw==', check: 'Y2hlY2s=' });
+  assert.equal((await api('bob', 'POST', '/api/projects', { id: 'bad', salt: '!!', check: 'x' })).status, 400);
+  const cid = 'a'.repeat(64);
+  const putS = (data, chash) => api('alice', 'PUT', `/api/projects/secret/file?path=p.sldprt&baseVersion=${chash === 'again' ? 1 : 0}&chash=${chash === 'again' ? cid : chash}`, Buffer.from(data));
+  const one = await putS('ciphertext-1', cid);
+  assert.equal(one.body.hash, cid, 'listing shows the content id, not the blob hash');
+  const again = await putS('ciphertext-2-different-iv', 'again');
+  assert.equal(again.body.unchanged, true, 'same content id = same plaintext, even though the bytes differ');
+  assert.equal((await api('bob', 'GET', '/api/projects/secret/file?path=p.sldprt')).body.toString(), 'ciphertext-1');
 });
 
 test('upload, list, download, and unchanged re-upload keeps the version', async () => {
@@ -119,21 +177,23 @@ test('restore makes an old version current again, unless someone else holds the 
 });
 
 test('websocket gets hello, presence, file.updated and lock.changed; history lists versions', async () => {
-  const ws = new WebSocket(`${base.replace('http', 'ws')}/ws?key=${KEY}&user=carol&project=demo`);
+  const wsUrl = `${base.replace('http', 'ws')}/ws?project=demo`;
+  const ws = new WS(wsUrl, { headers: { Authorization: `Bearer ${tokens.carol}` } });
   const msgs = [];
   const waitFor = (type) => new Promise((resolve) => {
     const check = () => { const m = msgs.find((x) => x.type === type); if (m) resolve(m); else setTimeout(check, 10); };
     check();
   });
-  ws.onmessage = (e) => msgs.push(JSON.parse(e.data));
+  ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
   assert.equal((await waitFor('hello')).online.includes('carol'), true);
   await put('alice', 'ws.sldprt', 0, 'hi');
   assert.equal((await waitFor('file.updated')).path, 'ws.sldprt');
   await api('alice', 'POST', '/api/projects/demo/lock', { path: 'ws.sldprt' });
   assert.equal((await waitFor('lock.changed')).user, 'alice');
   ws.close();
-  const bad = new WebSocket(`${base.replace('http', 'ws')}/ws?key=nope&user=carol&project=demo`);
-  await new Promise((r) => { bad.onerror = r; bad.onclose = r; });
+  const bad = new WS(wsUrl, { headers: { Authorization: 'Bearer nope' } });
+  const refused = await new Promise((r) => { bad.on('unexpected-response', (q, res) => r(res.statusCode)); bad.on('error', () => {}); });
+  assert.equal(refused, 401);
   const h = await api('bob', 'GET', '/api/projects/demo/history?path=Sub/Case.SLDPRT');
   assert.deepEqual(h.body.versions.map((v) => v.version), [2, 1]);
 });

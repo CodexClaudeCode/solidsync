@@ -35,11 +35,11 @@ namespace SolidSync
                 {
                     using (var ws = new ClientWebSocket())
                     {
-                        ws.Options.SetRequestHeader("X-Team-Key", cfg.TeamKey);
+                        ws.Options.SetRequestHeader("Authorization", "Bearer " + cfg.Token);
                         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
                         var url = cfg.ServerUrl.TrimEnd('/');
                         url = (url.StartsWith("https:", StringComparison.OrdinalIgnoreCase) ? "wss:" + url.Substring(6) : "ws:" + url.Substring(5))
-                            + "/ws?user=" + Uri.EscapeDataString(cfg.UserName) + "&project=" + Uri.EscapeDataString(cfg.ProjectId);
+                            + "/ws?project=" + Uri.EscapeDataString(cfg.ProjectId);
                         ws.ConnectAsync(new Uri(url), ct).Wait();
                         delay = 1000;
                         Fire(true);

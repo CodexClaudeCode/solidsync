@@ -2,7 +2,7 @@ import express from 'express';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
-import { timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual, randomBytes, scryptSync, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer } from 'ws';
@@ -20,6 +20,10 @@ export function normPath(p) {
 }
 const keyOf = (p) => p.toLowerCase();
 
+const SESSION_MS = 90 * 86_400_000;
+const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+
+// teamKey is the sign-up code: only people who know it can create an account.
 export function createApp({ teamKey, dataDir, now = Date.now }) {
   if (!teamKey) throw new Error('teamKey required');
   fs.mkdirSync(dataDir, { recursive: true });
@@ -33,17 +37,39 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
       PRIMARY KEY (project_id, path_key, version));
     CREATE TABLE IF NOT EXISTS locks (project_id TEXT, path_key TEXT, path TEXT, user TEXT, expires_at INTEGER,
       PRIMARY KEY (project_id, path_key));
+    CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT UNIQUE NOT NULL COLLATE NOCASE,
+      salt TEXT NOT NULL, pass_hash TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER);
   `);
+  // columns added later: older databases get them here. chash = the client's content id (a keyed hash, so the server
+  // learns nothing about the plaintext); salt/check = per-project encryption parameters (public by design).
+  for (const sql of ['ALTER TABLE versions ADD COLUMN chash TEXT', 'ALTER TABLE projects ADD COLUMN salt TEXT',
+    'ALTER TABLE projects ADD COLUMN "check" TEXT']) {
+    try { db.exec(sql); } catch { /* already there */ }
+  }
   const q = {
     project: db.prepare('SELECT * FROM projects WHERE id = ?'),
     projects: db.prepare('SELECT id, name, created_by AS createdBy, created_at AS createdAt FROM projects ORDER BY id'),
-    addProject: db.prepare('INSERT INTO projects VALUES (?, ?, ?, ?)'),
+    addProject: db.prepare('INSERT INTO projects (id, name, created_by, created_at, salt, "check") VALUES (?, ?, ?, ?, ?, ?)'),
+    userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
+    userById: db.prepare('SELECT * FROM users WHERE id = ?'),
+    userByName: db.prepare('SELECT id FROM users WHERE name = ?'),
+    userCount: db.prepare('SELECT COUNT(*) AS n FROM users'),
+    users: db.prepare('SELECT email, name, is_admin AS isAdmin, created_at AS createdAt FROM users ORDER BY id'),
+    addUser: db.prepare('INSERT INTO users (email, name, salt, pass_hash, is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    delUser: db.prepare('DELETE FROM users WHERE id = ?'),
+    setPass: db.prepare('UPDATE users SET salt = ?, pass_hash = ? WHERE id = ?'),
+    addSession: db.prepare('INSERT INTO sessions VALUES (?, ?, ?)'),
+    session: db.prepare('SELECT user_id, created_at FROM sessions WHERE token_hash = ?'),
+    delSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
+    delUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
+    delUserLocks: db.prepare('DELETE FROM locks WHERE user = ?'),
     current: db.prepare('SELECT * FROM versions WHERE project_id = ? AND path_key = ? ORDER BY version DESC LIMIT 1'),
     version: db.prepare('SELECT * FROM versions WHERE project_id = ? AND path_key = ? AND version = ?'),
     currentAll: db.prepare(`SELECT v.* FROM versions v WHERE v.project_id = ? AND v.version =
       (SELECT MAX(version) FROM versions WHERE project_id = v.project_id AND path_key = v.path_key) ORDER BY v.path_key`),
     history: db.prepare('SELECT * FROM versions WHERE project_id = ? AND path_key = ? ORDER BY version DESC'),
-    addVersion: db.prepare('INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+    addVersion: db.prepare('INSERT INTO versions (project_id, path_key, path, version, hash, size, author, created_at, chash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     lock: db.prepare('SELECT * FROM locks WHERE project_id = ? AND path_key = ? AND expires_at > ?'),
     locks: db.prepare('SELECT * FROM locks WHERE project_id = ? AND expires_at > ?'),
     setLock: db.prepare('INSERT OR REPLACE INTO locks VALUES (?, ?, ?, ?, ?)'),
@@ -76,9 +102,33 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
     return b.length === keyBuf.length && timingSafeEqual(b, keyBuf);
   };
   const okUser = (u) => typeof u === 'string' && /^[\w .@-]{1,64}$/.test(u);
+  const okEmail = (e) => typeof e === 'string' && e.length <= 120 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+  const hashPass = (pw, salt) => scryptSync(pw, salt, 64).toString('hex');
+  const passOk = (pw, user) => {
+    const a = Buffer.from(hashPass(pw, user.salt), 'hex'), b = Buffer.from(user.pass_hash, 'hex');
+    return a.length === b.length && timingSafeEqual(a, b);
+  };
+  const newSession = (userId) => {
+    const token = randomBytes(32).toString('base64url');
+    q.addSession.run(sha256(token), userId, now());
+    return token;
+  };
+  // Returns the account behind a bearer token, or undefined.
+  const userOfToken = (token) => {
+    if (!token) return undefined;
+    const s = q.session.get(sha256(token));
+    if (!s || now() - s.created_at > SESSION_MS) return undefined;
+    return q.userById.get(s.user_id);
+  };
+  const bearer = (h) => (/^Bearer (\S+)$/.exec(h ?? '') || [])[1];
+
+  // Throttle password guessing: 8 failures per email+address per 10 minutes.
+  const fails = new Map();
+  const throttled = (k) => (fails.get(k) ?? []).filter((t) => now() - t < 600_000).length >= 8;
+  const noteFail = (k) => fails.set(k, [...(fails.get(k) ?? []).filter((t) => now() - t < 600_000), now()]);
 
   const fileJson = (v, lock) => ({
-    path: v.path, version: v.version, hash: v.hash, size: v.size, author: v.author, updatedAt: v.created_at,
+    path: v.path, version: v.version, hash: v.chash || v.hash, size: v.size, author: v.author, updatedAt: v.created_at,
     lockedBy: lock ? lock.user : null, lockExpiresAt: lock ? lock.expires_at : null,
   });
 
@@ -88,22 +138,83 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
   // Public downloads (the add-in zip) so teammates can install from the server's address. Nothing secret goes here.
   app.use(express.static(fileURLToPath(new URL('../public', import.meta.url))));
 
+  // ---- accounts
+  const A = express.Router();
+  app.use('/auth', express.json(), A);
+  const sessionJson = (u, token) => ({ token, email: u.email, name: u.name, isAdmin: !!u.is_admin });
+
+  // Creating an account needs the team's sign-up code. The first account becomes the admin.
+  A.post('/register', (req, res) => {
+    const { email, password, name, teamCode } = req.body ?? {};
+    if (!okKey(teamCode)) return res.status(403).json({ error: 'wrong sign-up code' });
+    if (!okEmail(email)) return res.status(400).json({ error: 'enter a valid email address' });
+    if (typeof password !== 'string' || password.length < 8 || password.length > 200) return res.status(400).json({ error: 'password must be 8-200 characters' });
+    if (!okUser(name)) return res.status(400).json({ error: 'name: 1-64 letters, numbers, spaces or . _ - @' });
+    const mail = email.trim().toLowerCase();
+    if (q.userByEmail.get(mail)) return res.status(409).json({ error: 'that email already has an account' });
+    if (q.userByName.get(name)) return res.status(409).json({ error: 'that name is taken' });
+    const salt = randomBytes(16).toString('hex');
+    const info = q.addUser.run(mail, name, salt, hashPass(password, salt), q.userCount.get().n === 0 ? 1 : 0, now());
+    res.status(201).json(sessionJson(q.userById.get(Number(info.lastInsertRowid)), newSession(Number(info.lastInsertRowid))));
+  });
+
+  A.post('/login', (req, res) => {
+    const { email, password } = req.body ?? {};
+    const k = `${req.ip}|${String(email).toLowerCase()}`;
+    if (throttled(k)) return res.status(429).json({ error: 'too many attempts, try again in a few minutes' });
+    const u = typeof email === 'string' && typeof password === 'string' ? q.userByEmail.get(email.trim().toLowerCase()) : undefined;
+    if (!u || !passOk(password, u)) { noteFail(k); return res.status(401).json({ error: 'wrong email or password' }); }
+    res.json(sessionJson(u, newSession(u.id)));
+  });
+
+  A.use((req, res, next) => {
+    const u = userOfToken(bearer(req.get('Authorization')));
+    if (!u) return res.status(401).json({ error: 'not signed in' });
+    req.account = u;
+    next();
+  });
+  A.get('/me', (req, res) => res.json(sessionJson(req.account, null)));
+  A.post('/logout', (req, res) => { q.delSession.run(sha256(bearer(req.get('Authorization')))); res.json({ ok: true }); });
+  A.post('/password', (req, res) => {
+    const { oldPassword, newPassword } = req.body ?? {};
+    if (typeof oldPassword !== 'string' || !passOk(oldPassword, req.account)) return res.status(401).json({ error: 'wrong current password' });
+    if (typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 200) return res.status(400).json({ error: 'password must be 8-200 characters' });
+    const salt = randomBytes(16).toString('hex');
+    q.setPass.run(salt, hashPass(newPassword, salt), req.account.id);
+    q.delUserSessions.run(req.account.id); // sign out everywhere, then back in here
+    res.json(sessionJson(req.account, newSession(req.account.id)));
+  });
+  A.get('/users', (req, res) => req.account.is_admin ? res.json({ users: q.users.all() }) : res.status(403).json({ error: 'admins only' }));
+  // Removing someone signs them out, frees their locks and stops them reconnecting. Admins only.
+  A.delete('/users', (req, res) => {
+    if (!req.account.is_admin) return res.status(403).json({ error: 'admins only' });
+    const u = q.userByEmail.get(String(req.query.email ?? '').toLowerCase());
+    if (!u) return res.status(404).json({ error: 'no such user' });
+    if (u.id === req.account.id) return res.status(400).json({ error: "you can't remove yourself" });
+    q.delUserSessions.run(u.id);
+    q.delUserLocks.run(u.name);
+    q.delUser.run(u.id);
+    for (const s of sockets) if (s.account === u.id) s.terminate();
+    res.json({ ok: true });
+  });
+
   app.use('/api', (req, res, next) => {
-    if (!okKey(req.get('X-Team-Key'))) return res.status(401).json({ error: 'bad team key' });
-    const user = req.get('X-User');
-    if (!okUser(user)) return res.status(400).json({ error: 'X-User missing or invalid' });
-    req.user = user;
+    const u = userOfToken(bearer(req.get('Authorization')));
+    if (!u) return res.status(401).json({ error: 'not signed in' });
+    req.user = u.name; // the name comes from the account, so nobody can act as someone else
     next();
   });
 
   app.get('/api/projects', (req, res) => res.json({ projects: q.projects.all() }));
   app.post('/api/projects', express.json(), (req, res) => {
-    const { id, name } = req.body ?? {};
+    const { id, name, salt, check } = req.body ?? {};
     if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(id))
       return res.status(400).json({ error: 'id must be 1-40 chars: a-z, 0-9, -' });
+    const b64 = (s, max) => typeof s === 'string' && s.length <= max && /^[A-Za-z0-9+/=_-]+$/.test(s);
+    if ((salt != null || check != null) && !(b64(salt, 64) && b64(check, 400))) return res.status(400).json({ error: 'bad encryption parameters' });
     if (q.project.get(id)) return res.status(409).json({ error: 'project exists' });
-    q.addProject.run(id, typeof name === 'string' && name ? name.slice(0, 100) : id, req.user, now());
-    res.status(201).json({ id, name: name || id });
+    q.addProject.run(id, typeof name === 'string' && name ? name.slice(0, 100) : id, req.user, now(), salt ?? null, check ?? null);
+    res.status(201).json({ id, name: name || id, encrypted: salt != null });
   });
 
   const P = express.Router({ mergeParams: true });
@@ -118,6 +229,12 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
     if (!p) res.status(400).json({ error: 'invalid path' });
     return p;
   };
+
+  // Encryption parameters (public): a member derives the key from the project password + this salt and checks it against `check`.
+  P.get('/meta', (req, res) => {
+    const pr = q.project.get(req.pid);
+    res.json({ id: pr.id, salt: pr.salt ?? null, check: pr.check ?? null });
+  });
 
   P.get('/files', (req, res) => {
     const locks = new Map(q.locks.all(req.pid, now()).map((l) => [l.path_key, l]));
@@ -150,10 +267,12 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
     const curVersion = cur ? cur.version : 0;
     if (base !== curVersion) return res.status(409).json({ error: 'out of date', version: curVersion });
     const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    // Encrypted projects send a keyed content id (chash): re-encrypting the same file gives different bytes, so "unchanged" is judged on it.
+    const chash = typeof req.query.chash === 'string' && /^[0-9a-f]{64}$/.test(req.query.chash) ? req.query.chash : null;
     const hash = store.put(body);
-    if (cur && cur.hash === hash) return res.json({ ...fileJson(cur, lock), unchanged: true });
+    if (cur && (cur.chash || cur.hash) === (chash || hash)) return res.json({ ...fileJson(cur, lock), unchanged: true });
     const v = { project_id: req.pid, path_key: key, path: cur ? cur.path : p, version: curVersion + 1,
-      hash, size: body.length, author: req.user, created_at: now() };
+      hash, size: body.length, author: req.user, created_at: now(), chash };
     q.addVersion.run(...Object.values(v));
     broadcast(req.pid, { type: 'file.updated', ...fileJson(v, lock) });
     res.json(fileJson(v, lock));
@@ -171,7 +290,7 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
     const cur = q.current.get(req.pid, key);
     if (cur.hash === old.hash) return res.json({ ...fileJson(cur, lock), unchanged: true });
     const v = { project_id: req.pid, path_key: key, path: cur.path, version: cur.version + 1,
-      hash: old.hash, size: old.size, author: req.user, created_at: now() };
+      hash: old.hash, size: old.size, author: req.user, created_at: now(), chash: old.chash };
     q.addVersion.run(...Object.values(v));
     broadcast(req.pid, { type: 'file.updated', ...fileJson(v, lock), restoredFrom: old.version });
     res.json({ ...fileJson(v, lock), restoredFrom: old.version });
@@ -232,15 +351,16 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
     const u = new URL(req.url, 'http://x');
-    const user = u.searchParams.get('user');
     const pid = u.searchParams.get('project');
-    const key = req.headers['x-team-key'] ?? u.searchParams.get('key');
-    if (u.pathname !== '/ws' || !okKey(key) || !okUser(user) || !q.project.get(pid ?? '')) {
+    // the token travels in a header, never in the URL (URLs end up in logs)
+    const account = userOfToken(bearer(req.headers.authorization));
+    if (u.pathname !== '/ws' || !account || !q.project.get(pid ?? '')) {
       socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
       return;
     }
+    const user = account.name;
     wss.handleUpgrade(req, socket, head, (ws) => {
-      Object.assign(ws, { user, pid, alive: true });
+      Object.assign(ws, { user, pid, alive: true, account: account.id });
       sockets.add(ws);
       ws.on('pong', () => { ws.alive = true; });
       ws.on('close', () => {

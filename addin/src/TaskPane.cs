@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -326,9 +326,9 @@ namespace SolidSync
             var tw = pillLeft - tx - 8;
             string detail;
             if (row.State == "outside") detail = row.Section == "not uploaded yet" ? "In the folder, not uploaded yet" : "Used from outside the project folder";
-            else if (row.State == "update") detail = "v" + row.F.Version + " ready · you have v" + row.Have;
-            else detail = "v" + row.F.Version + "  ·  " + (row.F.Author == me ? "you" : row.F.Author) + "  ·  " + Theme.Ago(row.F.UpdatedAt);
-            if (row.Expandable) detail = row.Children + (row.Children == 1 ? " part" : " parts") + "  ·  " + detail;
+            else if (row.State == "update") detail = "v" + row.F.Version + " ready Â· you have v" + row.Have;
+            else detail = "v" + row.F.Version + "  Â·  " + (row.F.Author == me ? "you" : row.F.Author) + "  Â·  " + Theme.Ago(row.F.UpdatedAt);
+            if (row.Expandable) detail = row.Children + (row.Children == 1 ? " part" : " parts") + "  Â·  " + detail;
             var top = r.Y + (r.Height - 33) / 2;
             TextRenderer.DrawText(g, row.Name, row.Depth == 0 ? Theme.Bold : Theme.Body, new Rectangle(tx, top, tw, 18),
                 row.State == "outside" ? Theme.Muted : Theme.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
@@ -440,9 +440,9 @@ namespace SolidSync
             var rows = both[tabs.Selected];
 
             var waiting = e.Files().Count(f => e.LocalVersion(f.Path) < f.Version);
-            if (e.Paused) SetStatus(Theme.Faint, "Paused" + (waiting > 0 ? "  ·  " + waiting + " update" + (waiting == 1 ? "" : "s") + " waiting" : ""));
-            else if (e.Connected) SetStatus(Theme.Accent, "Live  ·  " + e.Status.Replace("Up to date (", "synced ").TrimEnd(')'));
-            else SetStatus(Theme.Red, "Offline  ·  " + e.Status.Replace("Offline: ", ""));
+            if (e.Paused) SetStatus(Theme.Faint, "Paused" + (waiting > 0 ? "  Â·  " + waiting + " update" + (waiting == 1 ? "" : "s") + " waiting" : ""));
+            else if (e.Connected) SetStatus(Theme.Accent, "Live  Â·  " + e.Status.Replace("Up to date (", "synced ").TrimEnd(')'));
+            else SetStatus(Theme.Red, "Offline  Â·  " + e.Status.Replace("Offline: ", ""));
             if (pause.Checked != e.Paused) pause.Checked = e.Paused;
 
             var selected = files.SelectedItem as FileRow;
@@ -537,93 +537,20 @@ namespace SolidSync
             catch (ApiException e)
             {
                 if (e.Status != 404) { MessageBox.Show(this, "Server said: " + e.Message, "SolidSync"); return; }
-                if (MessageBox.Show(this, "Project '" + cfg.ProjectId + "' doesn't exist yet. Create it?", "SolidSync", MessageBoxButtons.YesNo) == DialogResult.Yes)
+                if (MessageBox.Show(this, "Project '" + cfg.ProjectId + "' doesn't exist yet. Create it as an encrypted project?\n\n" +
+                    "Everyone who joins needs the project password you entered. It can't be recovered if everyone forgets it.",
+                    "SolidSync", MessageBoxButtons.YesNo) == DialogResult.Yes)
                 {
-                    try { api.CreateProject(cfg.ProjectId); }
+                    try
+                    {
+                        string salt, check;
+                        Vault.CreateNew(cfg.ProjectPassword, out salt, out check);
+                        api.CreateProject(cfg.ProjectId, salt, check);
+                    }
                     catch (Exception ex) { MessageBox.Show(this, "Couldn't create project: " + ex.Message, "SolidSync"); }
                 }
             }
             catch (Exception e) { MessageBox.Show(this, "Can't reach the server: " + e.Message, "SolidSync"); }
-        }
-    }
-
-    class SettingsForm : Form
-    {
-        readonly Config cfg;
-        readonly TextBox url = new TextBox(), key = new TextBox { UseSystemPasswordChar = true }, user = new TextBox(),
-            project = new TextBox(), folder = new TextBox();
-        readonly GlassToggle autoSave = new GlassToggle("Autosave files I'm editing (10 s after a change)") { Width = 330 };
-
-        public SettingsForm(Config cfg)
-        {
-            this.cfg = cfg;
-            Text = "SolidSync settings";
-            Font = Theme.Body;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = MinimizeBox = false;
-            StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(500, 330);
-            BackColor = Theme.Backdrop;
-
-            url.Text = cfg.ServerUrl; key.Text = cfg.TeamKey; user.Text = cfg.UserName; project.Text = cfg.ProjectId; folder.Text = cfg.LocalFolder;
-            var card = new GlassPanel { Dock = DockStyle.Fill, Padding = new Padding(16, 14, 16, 16) };
-            var outer = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 12, 12, 0), BackColor = Theme.Backdrop };
-            var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, BackColor = Theme.Card };
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            Row(grid, "Server URL", url, null);
-            Row(grid, "Team key", key, null);
-            Row(grid, "Your name", user, null);
-            Row(grid, "Project", project, null);
-            var browse = new GlassButton("Browse...", false) { Width = 84, Height = 30 };
-            browse.Click += (s, e) =>
-            {
-                using (var d = new FolderBrowserDialog { SelectedPath = folder.Text, Description = "Folder that holds this project's SOLIDWORKS files" })
-                    if (d.ShowDialog(this) == DialogResult.OK) folder.Text = d.SelectedPath;
-            };
-            Row(grid, "Local folder", folder, browse);
-            autoSave.Checked = cfg.AutoSaveSeconds > 0;
-            Row(grid, "", autoSave, null);
-            card.Controls.Add(grid);
-            outer.Controls.Add(card);
-
-            var ok = new GlassButton("Save", true) { Size = new Size(96, 34) };
-            var cancel = new GlassButton("Cancel", false) { Size = new Size(96, 34) };
-            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, Height = 56,
-                Padding = new Padding(10, 10, 10, 10), BackColor = Theme.Backdrop };
-            bar.Controls.Add(cancel);
-            bar.Controls.Add(ok);
-            Controls.Add(outer);
-            Controls.Add(bar);
-            cancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; };
-            ok.Click += (s, e) =>
-            {
-                var p = project.Text.Trim().ToLowerInvariant();
-                if (!System.Text.RegularExpressions.Regex.IsMatch(p, "^[a-z0-9][a-z0-9-]{0,39}$"))
-                {
-                    MessageBox.Show(this, "Project: use letters, numbers and dashes, e.g. go-kart-2026", "SolidSync");
-                    return;
-                }
-                cfg.ServerUrl = url.Text.Trim();
-                cfg.TeamKey = key.Text;
-                cfg.UserName = user.Text.Trim();
-                cfg.ProjectId = p;
-                cfg.LocalFolder = folder.Text.Trim();
-                cfg.AutoSaveSeconds = autoSave.Checked ? 10 : 0;
-                DialogResult = DialogResult.OK;
-            };
-            KeyPreview = true;
-            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) DialogResult = DialogResult.Cancel; };
-        }
-
-        static void Row(TableLayoutPanel grid, string label, Control input, Control extra)
-        {
-            grid.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 9, 12, 0), ForeColor = Theme.Muted, BackColor = Theme.Card });
-            if (!(input is GlassToggle)) input.Dock = DockStyle.Fill;
-            input.Margin = new Padding(0, 6, 6, 6);
-            grid.Controls.Add(input);
-            grid.Controls.Add(extra ?? new Label { AutoSize = true, BackColor = Theme.Card });
         }
     }
 }

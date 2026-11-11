@@ -6,31 +6,35 @@ using System.Web.Script.Serialization;
 
 namespace SolidSync
 {
-    // Saved to %APPDATA%\SolidSync\config.json. The team key is encrypted with Windows DPAPI (this user only).
+    // Saved to %APPDATA%\SolidSync\config.json. Passwords are never stored: the sign-in session token and the
+    // project password are encrypted with Windows DPAPI (readable only by this Windows user on this PC).
     public class Config
     {
         public string ServerUrl = "http://localhost:8080";
-        public string UserName = Environment.UserName;
+        public string Email = "";
+        public string UserName = "";           // the account's display name (set by the server at sign-in)
         public string ProjectId = "";
         public string LocalFolder = "";
-        public string TeamKeyProtected = "";
+        public string TokenProtected = "";
+        public string ProjectPasswordProtected = "";
         public int AutoSaveSeconds = 10; // save project files this long after they become unsaved; 0 = off
 
-        [ScriptIgnore]
-        public string TeamKey
+        static string Protect(string s)
         {
-            get
-            {
-                if (string.IsNullOrEmpty(TeamKeyProtected)) return "";
-                try { return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(TeamKeyProtected), null, DataProtectionScope.CurrentUser)); }
-                catch { return ""; }
-            }
-            set
-            {
-                TeamKeyProtected = string.IsNullOrEmpty(value) ? "" :
-                    Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
-            }
+            return string.IsNullOrEmpty(s) ? "" :
+                Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(s), null, DataProtectionScope.CurrentUser));
         }
+        static string Unprotect(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            try { return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(s), null, DataProtectionScope.CurrentUser)); }
+            catch { return ""; }
+        }
+
+        [ScriptIgnore]
+        public string Token { get { return Unprotect(TokenProtected); } set { TokenProtected = Protect(value); } }
+        [ScriptIgnore]
+        public string ProjectPassword { get { return Unprotect(ProjectPasswordProtected); } set { ProjectPasswordProtected = Protect(value); } }
 
         static string FilePath { get { return Path.Combine(Util.AppDir, "config.json"); } }
 
@@ -56,9 +60,9 @@ namespace SolidSync
             get
             {
                 if (string.IsNullOrEmpty(ServerUrl)) return "Server URL is empty";
-                if (TeamKey == "") return "Team key is empty";
-                if (string.IsNullOrEmpty(UserName)) return "Your name is empty";
+                if (Token == "") return "Sign in with your email and password";
                 if (string.IsNullOrEmpty(ProjectId)) return "Project is empty";
+                if (ProjectPassword == "") return "Project password is empty";
                 if (!Directory.Exists(LocalFolder)) return "Local folder doesn't exist";
                 return null;
             }
