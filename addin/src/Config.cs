@@ -18,6 +18,8 @@ namespace SolidSync
         public string TokenProtected = "";
         public string ProjectPasswordProtected = "";
         public int AutoSaveSeconds = 10; // save project files this long after they become unsaved; 0 = off
+        public int AutoReleaseMinutes = 10; // release a lock once its file hasn't been open in SOLIDWORKS this long; 0 = never
+        public bool ExportPreviews = true;  // export a 3D preview (STL) on save for the web viewer
 
         static string Protect(string s)
         {

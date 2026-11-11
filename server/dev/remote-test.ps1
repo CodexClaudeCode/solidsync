@@ -108,6 +108,76 @@ $summary = [SolidSync.Summary]::Diff($alice.DecodeMeta($hist[1]['meta']), $alice
 Check "summary reads: '$summary'" { $summary -eq "Added Boss-Extrude2; Removed Cut-Extrude3; Cut-Extrude2: D1 6 $([char]0x2192) 8 mm" } 1
 Check 'no details on one side gives an empty summary' { [SolidSync.Summary]::Diff($null, $j2) -eq '' } 1
 
+# ---- version note (encrypted)
+$err = $alice.SetNote('Part.SLDPRT', 5, 'widened the slot')
+Check "alice adds a note to v5 (error: '$err')" { $err -eq $null } 1
+Check 'bob reads the note' { $bob.DecodeMeta(($bob.History('Part.SLDPRT') | Where-Object { $_['version'] -eq 5 })['note']) -eq 'widened the slot' } 5
+
+# ---- 3D preview uploaded with a save, encrypted
+[Probe]::Json = $null
+Add-Type 'public static class Stl { public static byte[] Bytes(string rel) { return System.Text.Encoding.ASCII.GetBytes("solid p\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid"); } }'
+$alice.PreviewProvider = [Delegate]::CreateDelegate([Func[string,byte[]]], [Stl].GetMethod('Bytes'))
+[IO.File]::WriteAllText("$dirA\Part.SLDPRT", 'save three'); $alice.UploadAfterSave("$dirA\Part.SLDPRT")
+Check 'alice saves v6 with a preview' { $alice.RequestSync(); ($alice.Files() | Where-Object { $_.Path -eq 'Part.SLDPRT' }).Version -ge 6 } 15
+Start-Sleep 2
+$pv = (Invoke-WebRequest "$Url/api/projects/$proj/preview?path=Part.SLDPRT" -Headers @{ Authorization = 'Bearer ' + $cb.Token } -UseBasicParsing).Content
+Check 'the preview on the server is encrypted (SSE1)' { [Text.Encoding]::ASCII.GetString($pv, 0, 4) -eq 'SSE1' } 1
+$alice.PreviewProvider = $null
+$alice.ReleaseWhenSynced("$dirA\Part.SLDPRT"); Start-Sleep 2
+
+# ---- notes on files: @name notifies
+$err = $alice.AddComment('Part.SLDPRT', "@$nameB can you check the hole size?")
+Check "alice leaves a note for bob (error: '$err')" { $err -eq $null } 1
+Check 'bob is notified' { [Probe]::Alerts -contains "comment|Part.SLDPRT|$nameA" } 10
+Check 'bob reads it, decrypted' { $bob.DecodeMeta($bob.Comments('Part.SLDPRT')[0]['body']) -eq "@$nameB can you check the hole size?" } 5
+Check 'the file shows 1 note' { $bob.RequestSync(); ($bob.Files() | Where-Object { $_.Path -eq 'Part.SLDPRT' }).Notes -eq 1 }
+
+# ---- draft mode: bob's saves stay private until he publishes
+$bob.RequestSync(); Start-Sleep 2
+$null = $bob.TryLock("$dirB\Part.SLDPRT")
+$err = $bob.StartDraft('Part.SLDPRT')
+Check "bob turns on draft mode (error: '$err')" { $err -eq $null -and $bob.IsDraft('Part.SLDPRT') } 1
+$vBefore = ($alice.Files() | Where-Object { $_.Path -eq 'Part.SLDPRT' }).Version
+[IO.File]::WriteAllText("$dirB\Part.SLDPRT", 'bob draft work'); $bob.UploadAfterSave("$dirB\Part.SLDPRT")
+Start-Sleep 4; $alice.RequestSync(); Start-Sleep 2
+Check "alice doesn't get the draft (still v$vBefore, old content)" { ($alice.Files() | Where-Object { $_.Path -eq 'Part.SLDPRT' }).Version -eq $vBefore -and [IO.File]::ReadAllText("$dirA\Part.SLDPRT") -eq 'save three' } 3
+$drafts = (Invoke-RestMethod "$Url/api/projects/$proj/drafts?path=Part.SLDPRT" -Headers @{ Authorization = 'Bearer ' + $cb.Token }).drafts
+Check 'the draft is kept safe on the server' { $drafts.Count -ge 1 } 1
+Check "bob's lock is kept while drafting (no auto-release)" { ($bob.Files() | Where-Object { $_.Path -eq 'Part.SLDPRT' }).LockedBy -eq $nameB } 3
+$bob.Publish('Part.SLDPRT')
+Check 'after Publish alice gets it' { $alice.RequestSync(); [IO.File]::ReadAllText("$dirA\Part.SLDPRT") -eq 'bob draft work' } 15
+Check 'draft mode is off' { -not $bob.IsDraft('Part.SLDPRT') } 1
+
+# ---- auto-release: a lock on a file that isn't open goes after the idle time
+$bob.Cfg.AutoReleaseMinutes = 1
+$f = $bob.GetType().GetField('closedSince', [Reflection.BindingFlags]'NonPublic,Instance')
+$bob.RequestSync(); Start-Sleep 2
+$f.GetValue($bob)['part.sldprt'] = [DateTime]::UtcNow.AddMinutes(-5)   # pretend it's been closed for 5 minutes
+Check 'idle lock is released' { $bob.RequestSync(); $alice.RequestSync(); ($alice.Files() | Where-Object { $_.Path -eq 'Part.SLDPRT' }).LockedBy -eq $null } 15
+
+# ---- milestones
+$err = $alice.CreateMilestone('Sent to manufacturer')
+Check "alice saves a milestone (error: '$err')" { $err -eq $null } 1
+$ms = $bob.Milestones()[0]
+$mdir = (New-Item -ItemType Directory -Force "$root\milestone").FullName
+$err = $bob.DownloadMilestone($ms['files'], $mdir, $null)
+Check "bob downloads the milestone, decrypted (error: '$err')" { $err -eq $null -and [IO.File]::ReadAllText("$mdir\Part.SLDPRT") -eq 'bob draft work' } 1
+
+# ---- rename and delete for everyone (soft)
+[IO.File]::WriteAllText("$dirA\Spare.SLDPRT", 'spare part'); $alice.UploadAfterSave("$dirA\Spare.SLDPRT")
+Check 'bob gets Spare' { $bob.RequestSync(); Test-Path "$dirB\Spare.SLDPRT" }
+$err = $bob.Rename('Spare.SLDPRT', 'Spacer.SLDPRT')
+Check "bob renames Spare to Spacer (error: '$err')" { $err -eq $null } 1
+Check "alice gets Spacer and her Spare moves aside" { $alice.RequestSync(); (Test-Path "$dirA\Spacer.SLDPRT") -and -not (Test-Path "$dirA\Spare.SLDPRT") }
+Check 'her old copy is kept in .solidsync\deleted' { @(Get-ChildItem "$dirA\.solidsync\deleted" -Filter 'Spare*').Count -eq 1 } 1
+$err = $alice.Delete('Spacer.SLDPRT')
+Check "alice deletes Spacer for everyone (error: '$err')" { $err -eq $null } 1
+Check "bob's Spacer moves aside, nothing erased" { $bob.RequestSync(); -not (Test-Path "$dirB\Spacer.SLDPRT") -and @(Get-ChildItem "$dirB\.solidsync\deleted" -Filter 'Spacer*').Count -eq 1 }
+$d = $bob.Deleted() | Where-Object { $_['path'] -eq 'Spacer.SLDPRT' }
+$err = $bob.Restore('Spacer.SLDPRT', [int]$d['version'] - 1)
+Check "bob brings it back (error: '$err')" { $err -eq $null } 1
+Check 'both have Spacer again' { $alice.RequestSync(); $bob.RequestSync(); (Test-Path "$dirA\Spacer.SLDPRT") -and (Test-Path "$dirB\Spacer.SLDPRT") }
+
 # signing out: a removed/invalid session can't sync
 $bad = New-Object SolidSync.Config; $bad.ServerUrl = $Url; $bad.Token = 'not-a-real-token'
 $st = 0; try { (New-Object SolidSync.Api $bad).ListFiles() | Out-Null } catch { $st = $_.Exception.InnerException.Status }

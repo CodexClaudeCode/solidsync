@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SolidSync Viewer</title>
+<style>
+  :root { --bg: #f4f4f6; --card: #fff; --ink: #141416; --muted: #55575f; --line: #dcdde2; --red: #aa201a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--ink); height: 100dvh; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: var(--card); border-bottom: 1px solid var(--line); }
+  header b { font-size: 17px; }
+  header .who { margin-left: auto; color: var(--muted); font-size: 13px; }
+  main { flex: 1; display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
+  aside { background: var(--card); border-right: 1px solid var(--line); overflow: auto; padding: 12px; }
+  #stage { position: relative; min-height: 300px; background: radial-gradient(circle at 50% 35%, #fff, #e6e6ea); }
+  #stage canvas { display: block; width: 100%; height: 100%; }
+  #msg { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); text-align: center; padding: 24px; pointer-events: none; }
+  form { max-width: 360px; margin: 10vh auto; background: var(--card); padding: 24px; border-radius: 14px; border: 1px solid var(--line); display: grid; gap: 10px; }
+  label { font-size: 13px; color: var(--muted); display: grid; gap: 4px; }
+  input, select { font: inherit; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; width: 100%; }
+  input:focus-visible, select:focus-visible, button:focus-visible, li:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+  button { font: inherit; font-weight: 600; padding: 10px 14px; border-radius: 9px; border: 0; background: var(--ink); color: #fff; cursor: pointer; }
+  button.quiet { background: transparent; color: var(--muted); padding: 4px 8px; font-weight: 400; }
+  .err { color: var(--red); font-size: 13px; min-height: 1em; }
+  ul { list-style: none; margin: 8px 0 0; padding: 0; }
+  li { padding: 9px 10px; border-radius: 9px; cursor: pointer; display: flex; justify-content: space-between; gap: 8px; }
+  li:hover, li[aria-selected="true"] { background: #eeeef1; }
+  li small { color: var(--muted); white-space: nowrap; }
+  .hidden { display: none !important; }
+  @media (max-width: 720px) { main { grid-template-columns: 1fr; grid-template-rows: 40% 60%; } aside { border-right: 0; border-bottom: 1px solid var(--line); } }
+</style>
+<script type="importmap">{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/" } }</script>
+</head>
+<body>
+<header><b>SolidSync</b><span id="proj"></span><span class="who" id="who"></span><button class="quiet hidden" id="out">Sign out</button></header>
+
+<form id="login">
+  <b>Sign in to view your team's models</b>
+  <label>Email <input id="email" type="email" autocomplete="username" required></label>
+  <label>Password <input id="pass" type="password" autocomplete="current-password" required></label>
+  <button>Sign in</button>
+  <div class="err" id="loginErr" role="alert"></div>
+</form>
+
+<form id="open" class="hidden">
+  <b>Open a project</b>
+  <label>Project <select id="projects"></select></label>
+  <label id="ppLabel">Project password <input id="pp" type="password" autocomplete="off"></label>
+  <small style="color:var(--muted)">Files are decrypted here in your browser. The password never leaves this page.</small>
+  <button>Open</button>
+  <div class="err" id="openErr" role="alert"></div>
+</form>
+
+<main id="app" class="hidden">
+  <aside><label>Find <input id="find" placeholder="Part or assembly name"></label><ul id="files" role="listbox" aria-label="Models"></ul></aside>
+  <section id="stage"><div id="msg">Pick a part or assembly.</div></section>
+</main>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { openVault, parseStl } from './vault.js';
+
+const $ = (id) => document.getElementById(id);
+let token = sessionStorage.getItem('ss-token'), pid = null, vault = null, files = [];
+const api = async (url, opt = {}) => {
+  const r = await fetch(url, { ...opt, headers: { ...(opt.headers || {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) } });
+  if (r.status === 401 && token) { signOut(); throw new Error('Signed out'); }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  return r;
+};
+const show = (id) => ['login', 'open', 'app'].forEach((x) => $(x).classList.toggle('hidden', x !== id));
+function signOut() { token = null; sessionStorage.removeItem('ss-token'); vault = null; $('who').textContent = ''; $('out').classList.add('hidden'); show('login'); }
+$('out').onclick = signOut;
+
+$('login').onsubmit = async (e) => {
+  e.preventDefault(); $('loginErr').textContent = '';
+  try {
+    const r = await api('/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: $('email').value, password: $('pass').value }) });
+    token = (await r.json()).token; sessionStorage.setItem('ss-token', token); $('pass').value = ''; await chooseProject();
+  } catch (err) { $('loginErr').textContent = err.message; }
+};
+
+async function chooseProject() {
+  const me = await (await api('/auth/me')).json();
+  $('who').textContent = me.name; $('out').classList.remove('hidden');
+  const { projects } = await (await api('/api/projects')).json();
+  $('projects').innerHTML = projects.map((p) => `<option>${p.id.replace(/[<&]/g, '')}</option>`).join('');
+  show('open');
+}
+
+$('open').onsubmit = async (e) => {
+  e.preventDefault(); $('openErr').textContent = 'Opening...';
+  try {
+    pid = $('projects').value;
+    const meta = await (await api(`/api/projects/${encodeURIComponent(pid)}/meta`)).json();
+    vault = meta.salt ? await openVault($('pp').value, meta.salt, meta.check) : null;
+    $('pp').value = ''; $('openErr').textContent = ''; $('proj').textContent = '· ' + pid;
+    await loadFiles(); show('app');
+  } catch (err) { $('openErr').textContent = err.message; }
+};
+
+async function loadFiles() {
+  files = (await (await api(`/api/projects/${encodeURIComponent(pid)}/files`)).json()).files.filter((f) => /\.(sldprt|sldasm)$/i.test(f.path));
+  render();
+}
+function render() {
+  const q = $('find').value.toLowerCase();
+  $('files').innerHTML = '';
+  for (const f of files.filter((x) => x.path.toLowerCase().includes(q))) {
+    const li = document.createElement('li');
+    li.tabIndex = 0; li.setAttribute('role', 'option');
+    li.append(f.path.split('/').pop());
+    const s = document.createElement('small'); s.textContent = 'v' + f.version + ' · ' + f.author; li.append(s);
+    li.onclick = li.onkeydown = (ev) => { if (ev.type === 'keydown' && ev.key !== 'Enter') return; document.querySelectorAll('li').forEach((x) => x.removeAttribute('aria-selected')); li.setAttribute('aria-selected', 'true'); view(f); };
+    $('files').append(li);
+  }
+  if (!$('files').children.length) $('files').innerHTML = '<li>No parts or assemblies.</li>';
+}
+$('find').oninput = render;
+
+// three.js scene
+const stage = $('stage'), renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+stage.prepend(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40, 1, 0.1, 1e6);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x9a9aa2, 2.2));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(1, 2, 3); camera.add(sun); scene.add(camera);
+const controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true;
+let mesh = null;
+const size = () => { const w = stage.clientWidth, h = stage.clientHeight; renderer.setSize(w, h, false); camera.aspect = w / Math.max(h, 1); camera.updateProjectionMatrix(); };
+new ResizeObserver(size).observe(stage);
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+
+async function view(f) {
+  $('msg').textContent = 'Loading ' + f.path + '...';
+  size(); // the stage was hidden at startup, so make sure the canvas has its real size
+  try {
+    const r = await fetch(`/api/projects/${encodeURIComponent(pid)}/preview?path=${encodeURIComponent(f.path)}`, { headers: { Authorization: 'Bearer ' + token } });
+    if (r.status === 404) { if (mesh) mesh.visible = false; $('msg').textContent = 'No 3D preview for this version yet. It\'s made when someone saves the file with the latest SolidSync add-in.'; return; }
+    if (!r.ok) throw new Error(r.statusText);
+    let bytes = new Uint8Array(await r.arrayBuffer());
+    if (vault) bytes = await vault.decrypt(bytes);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(parseStl(bytes), 3));
+    geo.computeVertexNormals(); geo.computeBoundingSphere();
+    if (mesh) { scene.remove(mesh); mesh.geometry.dispose(); }
+    mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xb9bbc2, metalness: 0.15, roughness: 0.55 }));
+    scene.add(mesh);
+    const { center, radius } = geo.boundingSphere;
+    controls.target.copy(center);
+    camera.position.copy(center).add(new THREE.Vector3(1, 0.8, 1.2).normalize().multiplyScalar(radius * 2.6));
+    camera.near = radius / 100; camera.far = radius * 100; camera.updateProjectionMatrix();
+    $('msg').textContent = '';
+  } catch (err) { $('msg').textContent = 'Couldn\'t show it: ' + err.message; }
+}
+
+if (token) chooseProject().catch(() => signOut()); else show('login');
+</script>
+</body>
+</html>

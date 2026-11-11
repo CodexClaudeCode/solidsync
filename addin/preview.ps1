@@ -15,18 +15,22 @@ function Cfg($user) {
 }
 
 $bob = New-Object SolidSync.Api (Cfg 'Bob')
+try { $null = $bob.CreateProject('demo', $null, $null) } catch { }   # unencrypted test project, if the server was wiped
 $engine = New-Object SolidSync.SyncEngine (Cfg 'Preview')
 $engine.Start()
 Start-Sleep 4
 # Put the test assembly on the server (copy from the test folder; SOLIDWORKS isn't needed for the preview).
 $asm = Join-Path $PSScriptRoot '..\test-project\test-projectRobot.SLDASM'
 if ((Test-Path $asm) -and -not (Test-Path (Join-Path $dir 'test-projectRobot.SLDASM'))) {
-  Copy-Item $asm $dir; $engine.RequestUploadNew(); Start-Sleep 4
+  Copy-Item $asm $dir
 }
+$engine.RequestUploadNew(); Start-Sleep 4   # also re-uploads after the server was wiped
 $null = $engine.TryLock((Join-Path $dir 'Axle.SLDPRT'))
 try { $null = $bob.Lock('Plate.SLDPRT', 0) } catch { }
 $bobOpen = New-Object 'System.Collections.Generic.List[string]'; $bobOpen.Add('Axle.SLDPRT'); $bobOpen.Add('Plate.SLDPRT')
 $null = $bob.Heartbeat($bobOpen)
+$null = $engine.StartDraft('Axle.SLDPRT')
+$null = $engine.AddComment('Plate.SLDPRT', 'Check the hole spacing')
 $engine.Note('Bob updated Axle.SLDPRT (v5)')
 $engine.Note('Bob started editing Plate.SLDPRT')
 $engine.RequestSync(); Start-Sleep 3

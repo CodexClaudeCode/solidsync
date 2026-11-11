@@ -34,6 +34,7 @@ namespace SolidSync
         Control mainRow, quietRow, activityCard;
         IconLink tourLink;
         bool tourSeen = File.Exists(TourFlag);
+        readonly Thumbs thumbs = new Thumbs();
         readonly GlassSearch search = new GlassSearch("Search files by name...") { Dock = DockStyle.Top };
         readonly ActiveStrip strip = new ActiveStrip { Dock = DockStyle.Top, Visible = false };
         readonly AlertBanner banner = new AlertBanner { Dock = DockStyle.Top, Visible = false };
@@ -86,7 +87,19 @@ namespace SolidSync
             {
                 if (addin != null && addin.Engine != null) { addin.Engine.RequestUploadNew(); Notice("Uploading new files..."); }
             }));
-            quiet.Controls.Add(Link("Settings", "Server, team key, your name, project, folder, autosave", Theme.IconSettings, () => { if (addin != null) OpenSettings(); }));
+            var more = new ContextMenuStrip { ShowImageMargin = false };
+            more.Items.Add("Settings...", null, (s, e) => { if (addin != null) OpenSettings(); });
+            more.Items.Add("Milestones...", null, (s, e) => ShowMilestones());
+            more.Items.Add("Deleted files...", null, (s, e) => ShowDeleted());
+            more.Items.Add("Team and invite...", null, (s, e) => ShowTeam());
+            more.Items.Add("Open web viewer", null, (s, e) =>
+            {
+                if (last != null) System.Diagnostics.Process.Start(last.Cfg.ServerUrl.TrimEnd('/') + "/viewer/");
+            });
+            IconLink moreLink = null;
+            moreLink = Link("More", "Settings, milestones, deleted files, team, web viewer", Theme.IconSettings, () => more.Show(moreLink, 0, moreLink.Height));
+            quiet.Controls.Add(moreLink);
+            thumbs.Ready = () => Post(files.Invalidate);
             tourLink = Link("Tour", "A quick walk around this panel", (g, r, p) =>
             {
                 g.DrawEllipse(p, r.X + 1, r.Y + 1, r.Width - 3, r.Height - 3);
@@ -141,14 +154,28 @@ namespace SolidSync
             menu.Items.Add("Ask to release", null, (s, e) => WithSelected(AskRelease));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("History...", null, (s, e) => WithSelected(ShowHistory));
+            menu.Items.Add("Notes...", null, (s, e) => WithSelected(ShowNotes));
+            var draftItem = menu.Items.Add("Draft mode (keep my saves private)", null, (s, e) => WithSelected(ToggleDraft));
+            menu.Items.Add(new ToolStripSeparator());
             var hideItem = menu.Items.Add("Hide from list", null, (s, e) => WithSelected(rel => SetHidden(rel, !hidden.Contains(rel))));
-            menu.Opening += (s, e) => { var rel = Selected; hideItem.Text = rel != null && hidden.Contains(rel) ? "Unhide" : "Hide from list"; };
+            menu.Items.Add("Rename...", null, (s, e) => WithSelected(RenameFile));
+            menu.Items.Add("Delete for everyone...", null, (s, e) => WithSelected(DeleteFile));
+            menu.Opening += (s, e) =>
+            {
+                var rel = Selected;
+                hideItem.Text = rel != null && hidden.Contains(rel) ? "Unhide" : "Hide from list";
+                var drafting = rel != null && last != null && last.IsDraft(rel);
+                draftItem.Text = drafting ? "Publish draft to the team" : "Draft mode (keep my saves private)";
+                var row = files.SelectedItem as FileRow;
+                draftItem.Enabled = drafting || (row != null && row.State == "mine");
+            };
             files.ContextMenuStrip = menu;
             search.QueryChanged += (s, e) => { if (last != null) RefreshFrom(last); };
             strip.Action.Click += (s, e) =>
             {
                 if (activeRel == null || addin == null) return;
                 if (stripMode == "ask") AskRelease(activeRel);
+                else if (stripMode == "publish") ToggleDraft(activeRel);
                 else if (stripMode == "lock") addin.LockFromPane(activeRel);
                 else addin.ReleaseFromPane(activeRel);
                 if (last != null) RefreshFrom(last);
@@ -360,7 +387,7 @@ namespace SolidSync
             {
                 Tuple.Create<Control, string, string>(header, "Status", "Live means you're connected. Initials show which teammates are online right now."),
                 Tuple.Create<Control, string, string>(mainRow, "Your actions", "Lock a file before you edit it. Release when you're done. History shows past versions. Hide tucks a file away."),
-                Tuple.Create<Control, string, string>(quietRow, "Quick links", "Sync checks the server now. Upload adds files you copied in. Settings is for sign-in and your project."),
+                Tuple.Create<Control, string, string>(quietRow, "Quick links", "Sync checks now. Upload adds files you copied in. More has Settings, Milestones, Deleted files, Team and the web viewer."),
                 Tuple.Create<Control, string, string>(tabs, "Three views", "Assemblies has their parts inside. Other is parts no assembly uses. Hidden holds files you tucked away."),
                 Tuple.Create<Control, string, string>(search, "Search", "Type part of a name to find it fast, even in a huge assembly. Ctrl+F jumps here."),
                 Tuple.Create<Control, string, string>(files, "Your files", "Double-click to open. Right-click for more. Initials on a file mean a teammate has it open."),
@@ -477,14 +504,29 @@ namespace SolidSync
             var ext = Path.GetExtension(row.Name).ToLowerInvariant();
             var gs = row.Depth == 0 ? 30f : 26f;
             var glyph = new RectangleF(r.X + glyphX, r.Y + (r.Height - gs) / 2, gs, gs);
-            Theme.FileGlyph(g, glyph, ext, row.State == "outside");
+            var thumb = row.Rel != null && last != null ? thumbs.Get(last.FullPath(row.Rel)) : null;
+            if (thumb != null)
+            {
+                using (var path = Theme.Round(glyph, 6))
+                {
+                    g.FillPath(Brushes.White, path);
+                    var clip = g.Clip;
+                    g.SetClip(path);
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(thumb, glyph);
+                    g.Clip = clip;
+                }
+                Theme.Stroke(g, glyph, 6, Theme.Border);
+            }
+            else Theme.FileGlyph(g, glyph, ext, row.State == "outside");
 
             var right = r.Right - 10;
             var cy = r.Y + r.Height / 2;
             var pillLeft = right;
             // teammates who have this file open right now (not locked, just open): small initials, so you see them coming
             var watchers = row.F == null ? new List<string>() : row.F.OpenBy.Where(n => n != me && n != row.F.LockedBy).Take(3).ToList();
-            if (row.State == "mine") pillLeft = Theme.Pill(g, "Editing", Color.White, Theme.Accent, right, cy);
+            if (row.State == "mine" && last != null && last.IsDraft(row.Rel)) pillLeft = Theme.Pill(g, "Draft", Theme.Text, Color.White, right, cy, Theme.Accent);
+            else if (row.State == "mine") pillLeft = Theme.Pill(g, "Editing", Color.White, Theme.Accent, right, cy);
             else if (row.State == "other") { pillLeft = Theme.Pill(g, row.F.LockedBy, Theme.Red, Theme.RedSoft, right, cy); Theme.Lock(g, pillLeft - 14, cy - 6, Theme.Red); pillLeft -= 16; }
             else if (row.State == "update") pillLeft = Theme.Pill(g, "Update", Theme.Text, Color.White, right, cy, Theme.Border);
             else if (row.State == "outside") pillLeft = Theme.Pill(g, "Not synced", Theme.Red, Color.White, right, cy, Theme.Red);
@@ -507,6 +549,7 @@ namespace SolidSync
             if (row.Expandable) detail = row.Children + (row.Children == 1 ? " part" : " parts") + "  \u00B7  " + detail;
             if (row.Parent != null) detail = "in " + row.Parent + "  \u00B7  " + detail;
             if (row.IsOpen) detail = "\u25CF open  \u00B7  " + detail;
+            if (row.F != null && row.F.Notes > 0) detail += "  \u00B7  " + row.F.Notes + (row.F.Notes == 1 ? " note" : " notes");
             var top = r.Y + (r.Height - 33) / 2;
             TextRenderer.DrawText(g, row.Name, row.Depth == 0 ? Theme.Bold : Theme.Body, new Rectangle(tx, top, tw, 18),
                 row.State == "outside" ? Theme.Muted : Theme.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
@@ -628,6 +671,7 @@ namespace SolidSync
 
             var waiting = e.Files().Count(f => e.LocalVersion(f.Path) < f.Version);
             if (e.Paused) SetStatus(Theme.Faint, "Paused" + (waiting > 0 ? "  \u00B7  " + waiting + " update" + (waiting == 1 ? "" : "s") + " waiting" : ""));
+            else if (e.Activity != null) SetStatus(Theme.Accent, e.Activity);
             else if (e.Connected) SetStatus(Theme.Accent, "Live  \u00B7  " + e.Status.Replace("Up to date (", "synced ").TrimEnd(')'));
             else SetStatus(Theme.Red, "Offline  \u00B7  " + e.Status.Replace("Offline: ", ""));
             if (pause.Checked != e.Paused) pause.Checked = e.Paused;
@@ -705,6 +749,13 @@ namespace SolidSync
                 banner.Act.Text = "Release now";
                 banner.Act.Primary = true;
             }
+            else if (type == "comment")
+            {
+                banner.Title = (from ?? "A teammate") + " left you a note on " + name;
+                banner.Body = "Open it to read and reply.";
+                banner.Act.Text = "Read";
+                banner.Act.Primary = true;
+            }
             else
             {
                 banner.Title = name + " is free";
@@ -724,7 +775,9 @@ namespace SolidSync
         {
             banner.Visible = false;
             if (addin == null || alertPath == null) return;
-            if (alertType == "nudge") addin.ReleaseFromPane(alertPath); else addin.LockFromPane(alertPath);
+            if (alertType == "nudge") addin.ReleaseFromPane(alertPath);
+            else if (alertType == "comment") ShowNotes(alertPath);
+            else addin.LockFromPane(alertPath);
             if (last != null) RefreshFrom(last);
         }
 
@@ -758,6 +811,7 @@ namespace SolidSync
             var alsoOpen = others.Count > 0 ? " · " + others[0] + (others.Count > 1 ? " +" + (others.Count - 1) : "") + " also has it open" : "";
             var width = 84;
             if (f == null) { strip.Detail = "Not uploaded yet"; strip.Action.Visible = false; }
+            else if (f.LockedBy == me && e.IsDraft(f.Path)) { stripMode = "publish"; strip.Detail = "Draft · only you see your saves"; strip.Action.Text = "Publish"; strip.Action.Primary = true; }
             else if (f.LockedBy == me) { stripMode = "release"; strip.Detail = "You're editing this · v" + f.Version + alsoOpen; strip.Action.Text = "Release"; strip.Action.Primary = false; }
             else if (f.LockedBy != null) { stripMode = "ask"; strip.Detail = f.LockedBy + " is editing this"; strip.Who = f.LockedBy; strip.Action.Text = "Ask to release"; strip.Action.Primary = false; width = 118; }
             else { stripMode = "lock"; strip.Detail = "Read-only until you lock it · v" + f.Version + alsoOpen; strip.Action.Text = "Lock"; strip.Action.Primary = true; }
@@ -798,16 +852,34 @@ namespace SolidSync
                     var older = i + 1 < versions.Count ? versions[i + 1] : null;
                     var summary = older == null ? "First version" : cur == null ? "(no details saved)" : Summary.Diff(engine.DecodeMeta(older["meta"]), cur);
                     if (summary == "") summary = "(no details saved)";
+                    if (v.ContainsKey("deleted") && v["deleted"] is bool && (bool)v["deleted"]) summary = "Deleted (restore an earlier version to bring it back)";
+                    var note = v.ContainsKey("note") ? engine.DecodeMeta(v["note"]) : null;
+                    if (!string.IsNullOrEmpty(note)) summary = "“" + note + "”  " + summary;
                     lv.Items.Add(new ListViewItem(new[] { "v" + v["version"], (string)v["author"], when.ToString("d MMM HH:mm"), summary })
-                        { Tag = Convert.ToInt32(v["version"]), ToolTipText = summary });
+                        { Tag = Convert.ToInt32(v["version"]), ToolTipText = summary, Name = (string)v["author"] });
                 }
                 var restore = new GlassButton("Restore for everyone", true) { Width = 180 };
-                restore.Enabled = false;
-                lv.SelectedIndexChanged += (s, e) => restore.Enabled = lv.SelectedItems.Count > 0;
+                var addNote = new GlassButton("Add note", false) { Width = 110 };
+                restore.Enabled = addNote.Enabled = false;
+                lv.SelectedIndexChanged += (s, e) =>
+                {
+                    restore.Enabled = lv.SelectedItems.Count > 0;
+                    addNote.Enabled = lv.SelectedItems.Count > 0 && lv.SelectedItems[0].Name == engine.Cfg.UserName;
+                };
+                addNote.Click += (s, e) =>
+                {
+                    var version = (int)lv.SelectedItems[0].Tag;
+                    var text = Ask(form, "Note for v" + version, "What did you change in this version?", "");
+                    if (string.IsNullOrWhiteSpace(text)) return;
+                    var err = engine.SetNote(rel, version, text.Trim());
+                    if (err != null) { MessageBox.Show(form, err, "SolidSync"); return; }
+                    lv.SelectedItems[0].SubItems[3].Text = "“" + text.Trim() + "”  " + lv.SelectedItems[0].SubItems[3].Text;
+                };
                 var hint = new Label { Text = "Pick a version. Nothing is deleted: newer versions stay in the history.", Dock = DockStyle.Top,
                     Height = 30, ForeColor = Theme.Muted, Padding = new Padding(8, 8, 8, 0) };
                 var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 52, Padding = new Padding(8), FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Backdrop };
                 bar.Controls.Add(restore);
+                bar.Controls.Add(addNote);
                 form.Controls.Add(lv);
                 form.Controls.Add(hint);
                 form.Controls.Add(bar);
@@ -820,6 +892,270 @@ namespace SolidSync
                     if (err != null) { MessageBox.Show(form, err, "SolidSync"); return; }
                     form.Close();
                 };
+                form.ShowDialog(this);
+            }
+        }
+
+        // A small one-line (or multi-line) text prompt. Returns null on cancel.
+        static string Ask(IWin32Window owner, string title, string prompt, string initial, bool multiline = false)
+        {
+            using (var f = new Form { Text = title, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+                MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, ClientSize = new Size(420, multiline ? 200 : 120), BackColor = Theme.Backdrop, Font = Theme.Body })
+            {
+                var label = new Label { Text = prompt, Left = 12, Top = 12, Width = 396, Height = 20 };
+                var box = new TextBox { Text = initial, Left = 12, Top = 36, Width = 396, Multiline = multiline, Height = multiline ? 110 : 24 };
+                var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Left = 252, Top = f.ClientSize.Height - 40, Width = 74 };
+                var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Left = 334, Top = ok.Top, Width = 74 };
+                f.Controls.AddRange(new Control[] { label, box, ok, cancel });
+                f.AcceptButton = multiline ? null : ok;
+                f.CancelButton = cancel;
+                return f.ShowDialog(owner) == DialogResult.OK ? box.Text : null;
+            }
+        }
+
+        static Form Dialog(string title, int w, int h)
+        {
+            return new Form { Text = title, Font = Theme.Body, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(w, h),
+                MinimizeBox = false, ShowInTaskbar = false, BackColor = Theme.Backdrop };
+        }
+
+        static FlowLayoutPanel ButtonBar()
+        {
+            return new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 52, Padding = new Padding(8), FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Backdrop };
+        }
+
+        static string When(object ms) { return DateTimeOffset.FromUnixTimeMilliseconds(Convert.ToInt64(ms)).LocalDateTime.ToString("d MMM HH:mm"); }
+
+        void ToggleDraft(string rel)
+        {
+            var e = last;
+            if (e == null) return;
+            if (e.IsDraft(rel))
+            {
+                if (MessageBox.Show(this, "Publish your draft of " + Path.GetFileName(rel) + " to the team now?", "SolidSync", MessageBoxButtons.YesNo) == DialogResult.Yes)
+                    e.Publish(rel);
+            }
+            else
+            {
+                var err = e.StartDraft(rel);
+                if (err != null) MessageBox.Show(this, err, "SolidSync");
+            }
+            RefreshFrom(e);
+        }
+
+        void RenameFile(string rel)
+        {
+            var e = last;
+            if (e == null) return;
+            if (parentOf.ContainsKey(rel))
+            {
+                MessageBox.Show(this, Path.GetFileName(rel) + " is used by " + parentOf[rel] + ". Renaming it here would break that assembly.\n\n"
+                    + "Rename it inside SOLIDWORKS instead (right-click the part in the assembly tree > Rename), then save.", "SolidSync");
+                return;
+            }
+            if (openRels.Contains(rel, StringComparer.OrdinalIgnoreCase)) { MessageBox.Show(this, "Close " + Path.GetFileName(rel) + " in SOLIDWORKS first.", "SolidSync"); return; }
+            var name = Ask(this, "Rename", "New name for " + Path.GetFileName(rel) + ":", Path.GetFileName(rel));
+            if (string.IsNullOrWhiteSpace(name) || name == Path.GetFileName(rel)) return;
+            if (!string.Equals(Path.GetExtension(name), Path.GetExtension(rel), StringComparison.OrdinalIgnoreCase)) name += Path.GetExtension(rel);
+            var dir = Path.GetDirectoryName(rel.Replace('/', '\\'));
+            var err = e.Rename(rel, (string.IsNullOrEmpty(dir) ? "" : dir.Replace('\\', '/') + "/") + name.Trim());
+            if (err != null) MessageBox.Show(this, err, "SolidSync");
+        }
+
+        void DeleteFile(string rel)
+        {
+            var e = last;
+            if (e == null) return;
+            var used = parentOf.ContainsKey(rel) ? "\n\nWarning: " + parentOf[rel] + " uses it, so that assembly will be missing a part." : "";
+            if (MessageBox.Show(this, "Delete " + Path.GetFileName(rel) + " for everyone?" + used + "\n\nNothing is erased: it moves to More > Deleted files, and "
+                + "everyone's copy moves to the .solidsync\\deleted folder. You can bring it back any time.", "SolidSync",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            var err = e.Delete(rel);
+            if (err != null) MessageBox.Show(this, err, "SolidSync");
+        }
+
+        void ShowNotes(string rel)
+        {
+            var e = last;
+            if (e == null || rel == null) return;
+            using (var form = Dialog("Notes on " + Path.GetFileName(rel), 520, 420))
+            {
+                var list = new ListBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, IntegralHeight = false, HorizontalScrollbar = true };
+                Action load = () =>
+                {
+                    list.Items.Clear();
+                    try
+                    {
+                        foreach (var c in e.Comments(rel))
+                            list.Items.Add(When(c["createdAt"]) + "  " + c["author"] + ":  " + (e.DecodeMeta(c["body"]) ?? "(can't read: wrong project password?)"));
+                    }
+                    catch (Exception ex) { list.Items.Add("Couldn't load notes: " + ex.Message); }
+                    if (list.Items.Count == 0) list.Items.Add("No notes yet. Write one below; type @Name to notify a teammate.");
+                };
+                var box = new TextBox { Dock = DockStyle.Bottom, Multiline = true, Height = 70 };
+                var send = new GlassButton("Send", true) { Width = 100 };
+                send.Click += (s, ev) =>
+                {
+                    if (string.IsNullOrWhiteSpace(box.Text)) return;
+                    var err = e.AddComment(rel, box.Text.Trim());
+                    if (err != null) { MessageBox.Show(form, err, "SolidSync"); return; }
+                    box.Text = "";
+                    load();
+                };
+                var bar = ButtonBar();
+                bar.Controls.Add(send);
+                bar.Controls.Add(new Label { Text = "Type @Name to notify someone", AutoSize = true, ForeColor = Theme.Muted, Padding = new Padding(0, 10, 10, 0) });
+                form.Controls.Add(list);
+                form.Controls.Add(box);
+                form.Controls.Add(bar);
+                load();
+                form.ShowDialog(this);
+            }
+        }
+
+        void ShowMilestones()
+        {
+            var e = last;
+            if (e == null) return;
+            using (var form = Dialog("Milestones", 560, 380))
+            {
+                var lv = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, BorderStyle = BorderStyle.None };
+                lv.Columns.Add("Milestone", 240);
+                lv.Columns.Add("By", 90);
+                lv.Columns.Add("When", 110);
+                lv.Columns.Add("Files", 60);
+                Action load = () =>
+                {
+                    lv.Items.Clear();
+                    try
+                    {
+                        foreach (var m in e.Milestones())
+                        {
+                            var filesOf = (Dictionary<string, object>)m["files"];
+                            lv.Items.Add(new ListViewItem(new[] { (string)m["name"], (string)m["createdBy"], When(m["createdAt"]), filesOf.Count.ToString() }) { Tag = m });
+                        }
+                    }
+                    catch (Exception ex) { MessageBox.Show(form, "Couldn't load milestones: " + ex.Message, "SolidSync"); }
+                };
+                var create = new GlassButton("Save milestone now", true) { Width = 170 };
+                var download = new GlassButton("Download a copy", false) { Width = 150, Enabled = false };
+                lv.SelectedIndexChanged += (s, ev) => download.Enabled = lv.SelectedItems.Count > 0;
+                create.Click += (s, ev) =>
+                {
+                    var name = Ask(form, "New milestone", "Name it (e.g. \"Sent to manufacturer\"). It records every file's current version.", "");
+                    if (string.IsNullOrWhiteSpace(name)) return;
+                    var err = e.CreateMilestone(name.Trim());
+                    if (err != null) MessageBox.Show(form, err, "SolidSync"); else load();
+                };
+                download.Click += (s, ev) =>
+                {
+                    var m = (Dictionary<string, object>)lv.SelectedItems[0].Tag;
+                    using (var pick = new FolderBrowserDialog { Description = "Where should the copy of \"" + m["name"] + "\" go? (Pick an empty folder outside the project folder.)" })
+                    {
+                        if (pick.ShowDialog(form) != DialogResult.OK) return;
+                        if (pick.SelectedPath.StartsWith(Path.GetFullPath(e.Cfg.LocalFolder), StringComparison.OrdinalIgnoreCase))
+                        { MessageBox.Show(form, "Pick a folder outside the project folder, so the old versions don't get synced as changes.", "SolidSync"); return; }
+                        form.Cursor = Cursors.WaitCursor;
+                        var err = e.DownloadMilestone((Dictionary<string, object>)m["files"], pick.SelectedPath, null);
+                        form.Cursor = Cursors.Default;
+                        if (err != null) MessageBox.Show(form, err, "SolidSync");
+                        else { MessageBox.Show(form, "Saved " + ((Dictionary<string, object>)m["files"]).Count + " files to " + pick.SelectedPath, "SolidSync"); System.Diagnostics.Process.Start(pick.SelectedPath); }
+                    }
+                };
+                var bar = ButtonBar();
+                bar.Controls.Add(create);
+                bar.Controls.Add(download);
+                form.Controls.Add(lv);
+                form.Controls.Add(bar);
+                load();
+                form.ShowDialog(this);
+            }
+        }
+
+        void ShowDeleted()
+        {
+            var e = last;
+            if (e == null) return;
+            using (var form = Dialog("Deleted files", 520, 340))
+            {
+                var lv = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, BorderStyle = BorderStyle.None };
+                lv.Columns.Add("File", 250);
+                lv.Columns.Add("Deleted by", 100);
+                lv.Columns.Add("When", 120);
+                foreach (var d in e.Deleted())
+                    lv.Items.Add(new ListViewItem(new[] { (string)d["path"], (string)d["author"], When(d["deletedAt"]) }) { Tag = d });
+                var restore = new GlassButton("Bring it back", true) { Width = 140, Enabled = false };
+                lv.SelectedIndexChanged += (s, ev) => restore.Enabled = lv.SelectedItems.Count > 0;
+                restore.Click += (s, ev) =>
+                {
+                    var d = (Dictionary<string, object>)lv.SelectedItems[0].Tag;
+                    var err = e.Restore((string)d["path"], Convert.ToInt32(d["version"]) - 1); // the version before the deletion
+                    if (err != null) { MessageBox.Show(form, err, "SolidSync"); return; }
+                    lv.Items.Remove(lv.SelectedItems[0]);
+                };
+                var bar = ButtonBar();
+                bar.Controls.Add(restore);
+                bar.Controls.Add(new Label { Text = lv.Items.Count == 0 ? "Nothing has been deleted." : "History is kept for every deleted file.", AutoSize = true,
+                    ForeColor = Theme.Muted, Padding = new Padding(0, 10, 10, 0) });
+                form.Controls.Add(lv);
+                form.Controls.Add(bar);
+                form.ShowDialog(this);
+            }
+        }
+
+        void ShowTeam()
+        {
+            var e = last;
+            if (e == null) return;
+            var api = new Api(e.Cfg);
+            bool admin;
+            try { admin = (bool)api.Me()["isAdmin"]; }
+            catch (Exception ex) { MessageBox.Show(this, "Can't reach the server: " + ex.Message, "SolidSync"); return; }
+            if (!admin)
+            {
+                MessageBox.Show(this, "Only the team admin (the first person who signed up) can see the team list and invite people.", "SolidSync");
+                return;
+            }
+            using (var form = Dialog("Team", 520, 380))
+            {
+                var lv = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, BorderStyle = BorderStyle.None };
+                lv.Columns.Add("Name", 140);
+                lv.Columns.Add("Email", 230);
+                lv.Columns.Add("Since", 110);
+                Action load = () =>
+                {
+                    lv.Items.Clear();
+                    foreach (Dictionary<string, object> u in (System.Collections.IEnumerable)api.Users()["users"])
+                        lv.Items.Add(new ListViewItem(new[] { (string)u["name"] + (Convert.ToBoolean(u["isAdmin"]) ? " (admin)" : ""), (string)u["email"], When(u["createdAt"]) }) { Tag = u["email"] });
+                };
+                var invite = new GlassButton("Copy invite", true) { Width = 130 };
+                var remove = new GlassButton("Remove", false) { Width = 100, Enabled = false };
+                lv.SelectedIndexChanged += (s, ev) => remove.Enabled = lv.SelectedItems.Count > 0;
+                invite.Click += (s, ev) =>
+                {
+                    try
+                    {
+                        Clipboard.SetText("Join our SolidSync team:\r\n1. Download the add-in: " + e.Cfg.ServerUrl.TrimEnd('/') + "/SolidSync-addin.zip and run install.cmd\r\n"
+                            + "2. In SOLIDWORKS open the SolidSync tab > More > Settings > Create an account\r\n"
+                            + "   Server: " + e.Cfg.ServerUrl + "\r\n   Sign-up code: " + api.InviteCode() + "\r\n"
+                            + "3. Project: " + e.Cfg.ProjectId + " (ask me for the project password in person, not in this message)\r\n");
+                        MessageBox.Show(form, "Invite copied. Paste it into a private message. Send the project password separately.", "SolidSync");
+                    }
+                    catch (Exception ex) { MessageBox.Show(form, ex.Message, "SolidSync"); }
+                };
+                remove.Click += (s, ev) =>
+                {
+                    var email = (string)lv.SelectedItems[0].Tag;
+                    if (MessageBox.Show(form, "Remove " + email + "? They're signed out at once and can't sign back in. Their files and history stay.",
+                        "SolidSync", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+                    try { api.RemoveUser(email); load(); } catch (Exception ex) { MessageBox.Show(form, ex.Message, "SolidSync"); }
+                };
+                var bar = ButtonBar();
+                bar.Controls.Add(invite);
+                bar.Controls.Add(remove);
+                form.Controls.Add(lv);
+                form.Controls.Add(bar);
+                try { load(); } catch (Exception ex) { MessageBox.Show(this, ex.Message, "SolidSync"); return; }
                 form.ShowDialog(this);
             }
         }

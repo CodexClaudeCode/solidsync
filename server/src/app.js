@@ -40,10 +40,17 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
     CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT UNIQUE NOT NULL COLLATE NOCASE,
       salt TEXT NOT NULL, pass_hash TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, created_at INTEGER);
     CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at INTEGER);
+    CREATE TABLE IF NOT EXISTS drafts (project_id TEXT, path_key TEXT, path TEXT, n INTEGER, hash TEXT, size INTEGER,
+      author TEXT, created_at INTEGER, PRIMARY KEY (project_id, path_key, author, n));
+    CREATE TABLE IF NOT EXISTS milestones (id INTEGER PRIMARY KEY, project_id TEXT, name TEXT, created_by TEXT, created_at INTEGER, files TEXT);
+    CREATE TABLE IF NOT EXISTS comments (id INTEGER PRIMARY KEY, project_id TEXT, path_key TEXT, path TEXT, author TEXT,
+      created_at INTEGER, body TEXT, to_users TEXT);
+    CREATE TABLE IF NOT EXISTS previews (project_id TEXT, path_key TEXT, version INTEGER, hash TEXT, PRIMARY KEY (project_id, path_key, version));
   `);
   // columns added later: older databases get them here. chash = the client's content id (a keyed hash, so the server
   // learns nothing about the plaintext); salt/check = per-project encryption parameters (public by design).
   for (const sql of ['ALTER TABLE versions ADD COLUMN chash TEXT', 'ALTER TABLE versions ADD COLUMN meta TEXT',
+    'ALTER TABLE versions ADD COLUMN note TEXT', 'ALTER TABLE versions ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE projects ADD COLUMN salt TEXT',
     'ALTER TABLE projects ADD COLUMN "check" TEXT']) {
     try { db.exec(sql); } catch { /* already there */ }
@@ -71,7 +78,19 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
     currentAll: db.prepare(`SELECT v.* FROM versions v WHERE v.project_id = ? AND v.version =
       (SELECT MAX(version) FROM versions WHERE project_id = v.project_id AND path_key = v.path_key) ORDER BY v.path_key`),
     history: db.prepare('SELECT * FROM versions WHERE project_id = ? AND path_key = ? ORDER BY version DESC'),
-    addVersion: db.prepare('INSERT INTO versions (project_id, path_key, path, version, hash, size, author, created_at, chash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    addVersion: db.prepare('INSERT INTO versions (project_id, path_key, path, version, hash, size, author, created_at, chash, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    setNote: db.prepare('UPDATE versions SET note = ? WHERE project_id = ? AND path_key = ? AND version = ? AND author = ?'),
+    addDraft: db.prepare(`INSERT INTO drafts VALUES (?, ?, ?, (SELECT COALESCE(MAX(n), 0) + 1 FROM drafts WHERE project_id = ? AND path_key = ? AND author = ?), ?, ?, ?, ?)
+      RETURNING n`),
+    drafts: db.prepare('SELECT n, size, created_at AS createdAt FROM drafts WHERE project_id = ? AND path_key = ? AND author = ? ORDER BY n DESC'),
+    draft: db.prepare('SELECT * FROM drafts WHERE project_id = ? AND path_key = ? AND author = ? AND n = ?'),
+    addMilestone: db.prepare('INSERT INTO milestones (project_id, name, created_by, created_at, files) VALUES (?, ?, ?, ?, ?)'),
+    milestones: db.prepare('SELECT id, name, created_by AS createdBy, created_at AS createdAt, files FROM milestones WHERE project_id = ? ORDER BY id DESC'),
+    addComment: db.prepare('INSERT INTO comments (project_id, path_key, path, author, created_at, body, to_users) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    comments: db.prepare('SELECT id, author, created_at AS createdAt, body, to_users AS toUsers FROM comments WHERE project_id = ? AND path_key = ? ORDER BY id'),
+    commentCounts: db.prepare('SELECT path_key, COUNT(*) AS n FROM comments WHERE project_id = ? GROUP BY path_key'),
+    setPreview: db.prepare('INSERT OR REPLACE INTO previews VALUES (?, ?, ?, ?)'),
+    preview: db.prepare('SELECT hash FROM previews WHERE project_id = ? AND path_key = ? AND version = ?'),
     lock: db.prepare('SELECT * FROM locks WHERE project_id = ? AND path_key = ? AND expires_at > ?'),
     locks: db.prepare('SELECT * FROM locks WHERE project_id = ? AND expires_at > ?'),
     setLock: db.prepare('INSERT OR REPLACE INTO locks VALUES (?, ?, ?, ?, ?)'),
@@ -211,6 +230,8 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
     q.delUserSessions.run(req.account.id); // sign out everywhere, then back in here
     res.json(sessionJson(req.account, newSession(req.account.id)));
   });
+  // The sign-up code, so an admin can invite people from the add-in.
+  A.get('/invite', (req, res) => req.account.is_admin ? res.json({ code: teamKey }) : res.status(403).json({ error: 'admins only' }));
   A.get('/users', (req, res) => req.account.is_admin ? res.json({ users: q.users.all() }) : res.status(403).json({ error: 'admins only' }));
   // Removing someone signs them out, frees their locks and stops them reconnecting. Admins only.
   A.delete('/users', (req, res) => {
@@ -266,8 +287,13 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
 
   P.get('/files', (req, res) => {
     const locks = new Map(q.locks.all(req.pid, now()).map((l) => [l.path_key, l]));
-    const files = q.currentAll.all(req.pid).map((v) => ({ ...fileJson(v, locks.get(v.path_key)), openBy: openBy(req.pid, v.path_key) }));
-    res.json({ files, online: online(req.pid), you: req.user, lockMs: LOCK_MS });
+    const notes = new Map(q.commentCounts.all(req.pid).map((c) => [c.path_key, c.n]));
+    const all = q.currentAll.all(req.pid);
+    const files = all.filter((v) => !v.deleted).map((v) => ({ ...fileJson(v, locks.get(v.path_key)), openBy: openBy(req.pid, v.path_key),
+      notes: notes.get(v.path_key) ?? 0 }));
+    // deleted files (their history is kept): clients move their local copy aside
+    const deleted = all.filter((v) => v.deleted).map((v) => ({ path: v.path, version: v.version, author: v.author, deletedAt: v.created_at }));
+    res.json({ files, deleted, online: online(req.pid), you: req.user, lockMs: LOCK_MS });
   });
 
   P.get('/file', (req, res) => {
@@ -298,9 +324,9 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
     // Encrypted projects send a keyed content id (chash): re-encrypting the same file gives different bytes, so "unchanged" is judged on it.
     const chash = typeof req.query.chash === 'string' && /^[0-9a-f]{64}$/.test(req.query.chash) ? req.query.chash : null;
     const hash = store.put(body);
-    if (cur && (cur.chash || cur.hash) === (chash || hash)) return res.json({ ...fileJson(cur, lock), unchanged: true });
+    if (cur && !cur.deleted && (cur.chash || cur.hash) === (chash || hash)) return res.json({ ...fileJson(cur, lock), unchanged: true });
     const v = { project_id: req.pid, path_key: key, path: cur ? cur.path : p, version: curVersion + 1,
-      hash, size: body.length, author: req.user, created_at: now(), chash };
+      hash, size: body.length, author: req.user, created_at: now(), chash, deleted: 0 };
     q.addVersion.run(...Object.values(v));
     broadcast(req.pid, { type: 'file.updated', ...fileJson(v, lock) });
     res.json(fileJson(v, lock));
@@ -316,9 +342,10 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
     const old = q.version.get(req.pid, key, Number(req.body.version));
     if (!old) return res.status(404).json({ error: 'no such version' });
     const cur = q.current.get(req.pid, key);
-    if (cur.hash === old.hash) return res.json({ ...fileJson(cur, lock), unchanged: true });
+    if (old.deleted) return res.status(400).json({ error: 'that version is a deletion; pick an earlier one' });
+    if (cur.hash === old.hash && !cur.deleted) return res.json({ ...fileJson(cur, lock), unchanged: true });
     const v = { project_id: req.pid, path_key: key, path: cur.path, version: cur.version + 1,
-      hash: old.hash, size: old.size, author: req.user, created_at: now(), chash: old.chash };
+      hash: old.hash, size: old.size, author: req.user, created_at: now(), chash: old.chash, deleted: 0 };
     q.addVersion.run(...Object.values(v));
     broadcast(req.pid, { type: 'file.updated', ...fileJson(v, lock), restoredFrom: old.version });
     res.json({ ...fileJson(v, lock), restoredFrom: old.version });
@@ -327,7 +354,145 @@ export function createApp({ teamKey, dataDir, now = Date.now }) {
   P.get('/history', (req, res) => {
     const p = needPath(req, res, req.query.path);
     if (!p) return;
-    res.json({ versions: q.history.all(req.pid, keyOf(p)).map((v) => ({ ...fileJson(v, null), meta: v.meta ?? null })) });
+    res.json({ versions: q.history.all(req.pid, keyOf(p)).map((v) => ({ ...fileJson(v, null), meta: v.meta ?? null,
+      note: v.note ?? null, deleted: !!v.deleted, hasPreview: !!q.preview.get(req.pid, v.path_key, v.version) })) });
+  });
+
+  const b64ok = (s, max) => typeof s === 'string' && s.length > 0 && s.length <= max && /^[A-Za-z0-9+/=]+$/.test(s);
+  // Locked by someone else -> sends 423 and returns true.
+  const lockedByOther = (req, res, key) => {
+    const lock = q.lock.get(req.pid, key, now());
+    if (lock && lock.user !== req.user) { res.status(423).json({ error: `locked by ${lock.user}`, lockedBy: lock.user }); return true; }
+    return false;
+  };
+  const addVersionFrom = (pid, key, display, from, user, deleted) => {
+    const cur = q.current.get(pid, key);
+    const v = { project_id: pid, path_key: key, path: cur ? cur.path : display, version: (cur ? cur.version : 0) + 1,
+      hash: from.hash, size: from.size, author: user, created_at: now(), chash: from.chash, deleted: deleted ? 1 : 0 };
+    q.addVersion.run(...Object.values(v));
+    return v;
+  };
+
+  // A short note on your own version ("what I did"). Encrypted by the client in encrypted projects.
+  P.post('/note', express.text({ type: () => true, limit: '64kb' }), (req, res) => {
+    const p = needPath(req, res, req.query.path);
+    if (!p) return;
+    if (!b64ok(req.body, 60_000)) return res.status(400).json({ error: 'note must be base64' });
+    const r = q.setNote.run(req.body, req.pid, keyOf(p), Number(req.query.version), req.user);
+    if (r.changes === 0) return res.status(403).json({ error: 'you can only add notes to your own versions' });
+    broadcast(req.pid, { type: 'note.changed', path: p });
+    res.json({ ok: true });
+  });
+
+  // Delete for everyone. Nothing is erased: a "deleted" version is added and older versions can be restored.
+  P.post('/delete', express.json(), (req, res) => {
+    const p = needPath(req, res, req.body?.path);
+    if (!p) return;
+    const key = keyOf(p);
+    if (lockedByOther(req, res, key)) return;
+    const cur = q.current.get(req.pid, key);
+    if (!cur || cur.deleted) return res.status(404).json({ error: 'no such file' });
+    const v = addVersionFrom(req.pid, key, p, cur, req.user, true);
+    q.delLock.run(req.pid, key);
+    broadcast(req.pid, { type: 'file.updated', ...fileJson(v, null), deleted: true });
+    res.json({ ...fileJson(v, null), deleted: true });
+  });
+
+  // Rename: the new name starts with the same content (history of the old name is kept under the old name).
+  P.post('/rename', express.json(), (req, res) => {
+    const p = needPath(req, res, req.body?.path);
+    const to = p && needPath(req, res, req.body?.to);
+    if (!p || !to) return;
+    const key = keyOf(p), toKey = keyOf(to);
+    if (key === toKey) return res.status(400).json({ error: 'same name' });
+    if (lockedByOther(req, res, key) || lockedByOther(req, res, toKey)) return;
+    const cur = q.current.get(req.pid, key);
+    if (!cur || cur.deleted) return res.status(404).json({ error: 'no such file' });
+    const target = q.current.get(req.pid, toKey);
+    if (target && !target.deleted) return res.status(409).json({ error: `${to} already exists` });
+    const nv = addVersionFrom(req.pid, toKey, to, cur, req.user, false);
+    const dv = addVersionFrom(req.pid, key, p, cur, req.user, true);
+    q.delLock.run(req.pid, key);
+    broadcast(req.pid, { type: 'file.updated', ...fileJson(nv, null) });
+    broadcast(req.pid, { type: 'file.updated', ...fileJson(dv, null), deleted: true, renamedTo: nv.path });
+    res.json({ ...fileJson(nv, null), renamedFrom: cur.path });
+  });
+
+  // Draft saves: kept safe on the server but only visible to their author, until published as a normal version.
+  P.put('/draft', express.raw({ type: () => true, limit: '500mb' }), (req, res) => {
+    const p = needPath(req, res, req.query.path);
+    if (!p) return;
+    const key = keyOf(p);
+    const lock = q.lock.get(req.pid, key, now());
+    if (!lock || lock.user !== req.user) return res.status(423).json({ error: 'lock the file first', lockedBy: lock ? lock.user : null });
+    const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const hash = store.put(body);
+    const { n } = q.addDraft.get(req.pid, key, lock.path, req.pid, key, req.user, hash, body.length, req.user, now());
+    res.json({ path: lock.path, n });
+  });
+  P.get('/drafts', (req, res) => {
+    const p = needPath(req, res, req.query.path);
+    if (!p) return;
+    res.json({ drafts: q.drafts.all(req.pid, keyOf(p), req.user) });
+  });
+  P.get('/draft', (req, res) => {
+    const p = needPath(req, res, req.query.path);
+    if (!p) return;
+    const d = q.draft.get(req.pid, keyOf(p), req.user, Number(req.query.n));
+    if (!d) return res.status(404).json({ error: 'not found' });
+    res.set('Content-Type', 'application/octet-stream');
+    res.sendFile(store.pathOf(d.hash));
+  });
+
+  // Milestones: a named snapshot of every file's current version, downloadable later as a set.
+  P.post('/milestones', express.json(), (req, res) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!name || name.length > 80) return res.status(400).json({ error: 'name: 1-80 characters' });
+    const files = Object.fromEntries(q.currentAll.all(req.pid).filter((v) => !v.deleted).map((v) => [v.path, v.version]));
+    const info = q.addMilestone.run(req.pid, name, req.user, now(), JSON.stringify(files));
+    broadcast(req.pid, { type: 'milestone', name, by: req.user });
+    res.status(201).json({ id: Number(info.lastInsertRowid), name, files });
+  });
+  P.get('/milestones', (req, res) => {
+    res.json({ milestones: q.milestones.all(req.pid).map((m) => ({ ...m, files: JSON.parse(m.files) })) });
+  });
+
+  // Notes on a file. The text is encrypted by the client; `to` (names) get a notification.
+  P.post('/comments', express.json({ limit: '128kb' }), (req, res) => {
+    const p = needPath(req, res, req.body?.path);
+    if (!p) return;
+    if (!b64ok(req.body.body, 100_000)) return res.status(400).json({ error: 'body must be base64' });
+    const to = Array.isArray(req.body.to) ? [...new Set(req.body.to.filter(okUser))].slice(0, 50) : [];
+    const cur = q.current.get(req.pid, keyOf(p));
+    q.addComment.run(req.pid, keyOf(p), cur ? cur.path : p, req.user, now(), req.body.body, JSON.stringify(to));
+    broadcast(req.pid, { type: 'comment', path: cur ? cur.path : p, from: req.user, to });
+    res.status(201).json({ ok: true });
+  });
+  P.get('/comments', (req, res) => {
+    const p = needPath(req, res, req.query.path);
+    if (!p) return;
+    res.json({ comments: q.comments.all(req.pid, keyOf(p)).map((c) => ({ ...c, toUsers: JSON.parse(c.toUsers) })) });
+  });
+
+  // 3D previews (an STL the add-in exports on save, encrypted like the file) for the web viewer.
+  P.put('/preview', express.raw({ type: () => true, limit: '200mb' }), (req, res) => {
+    const p = needPath(req, res, req.query.path);
+    if (!p) return;
+    const v = q.version.get(req.pid, keyOf(p), Number(req.query.version));
+    if (!v) return res.status(404).json({ error: 'no such version' });
+    if (v.author !== req.user) return res.status(403).json({ error: 'only the author adds a preview' });
+    q.setPreview.run(req.pid, keyOf(p), v.version, store.put(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)));
+    res.json({ ok: true });
+  });
+  P.get('/preview', (req, res) => {
+    const p = needPath(req, res, req.query.path);
+    if (!p) return;
+    const key = keyOf(p);
+    const version = req.query.version ? Number(req.query.version) : q.current.get(req.pid, key)?.version;
+    const pv = q.preview.get(req.pid, key, version);
+    if (!pv) return res.status(404).json({ error: 'no preview for that version' });
+    res.set({ 'Content-Type': 'application/octet-stream', 'X-Version': String(version) });
+    res.sendFile(store.pathOf(pv.hash));
   });
 
   // Optional change details for a version (the feature list), written by the person who saved it. Encrypted by the

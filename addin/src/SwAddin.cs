@@ -125,6 +125,7 @@ namespace SolidSync
             e.FileReplaced = (full, oldV, newV, author) => Ui.Post(() => Reload(full, oldV, newV, author));
             e.Alert += (type, path, from) => Ui.Post(() => { if (Engine == e) Ui.ShowAlert(type, path, from); });
             e.MetaProvider = rel => { string m; return savedMeta.TryRemove(rel.ToLowerInvariant(), out m) ? m : null; };
+            e.PreviewProvider = rel => { byte[] b; return savedPreview.TryRemove(rel.ToLowerInvariant(), out b) ? b : null; };
             e.Start();
             Ui.RefreshFrom(e);
         }
@@ -172,8 +173,88 @@ namespace SolidSync
                 var rel = Engine != null ? Engine.Rel(h.Path) : null;
                 if (rel == null) return;
                 savedMeta[rel.ToLowerInvariant()] = CaptureFeatures(h.Doc); // read now, on the SOLIDWORKS thread; the upload attaches it
+                if (Cfg.ExportPreviews) ExportPreview(h.Doc, rel);
+                if (h.Doc.GetType() == (int)swDocumentTypes_e.swDocPART && !Engine.IsDraft(rel)) SafeEditCheck(h.Doc, rel);
                 Engine.UploadAfterSave(h.Path);
             });
+        }
+
+        // Mate errors per open assembly when you took a lock, so a save can be judged against how things were before you edited.
+        readonly Dictionary<string, int> mateBaseline = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, string> brokenOk = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        List<ModelDoc2> AssembliesUsing(ModelDoc2 part)
+        {
+            var path = part.GetPathName();
+            return ((object[])sw.GetDocuments() ?? new object[0]).Cast<ModelDoc2>()
+                .Where(d => d.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                .Where(d => (((AssemblyDoc)d).GetComponents(false) as object[] ?? new object[0]).Cast<Component2>()
+                    .Any(c => string.Equals(c.GetPathName(), path, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+        }
+
+        void RememberMates()
+        {
+            foreach (var a in ((object[])sw.GetDocuments() ?? new object[0]).Cast<ModelDoc2>().Where(d => d.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY))
+                if (!mateBaseline.ContainsKey(a.GetPathName())) mateBaseline[a.GetPathName()] = CountMateErrors(a);
+        }
+
+        // Before your part goes to the team: if it breaks mates in an open assembly, offer to keep it as a private draft.
+        void SafeEditCheck(ModelDoc2 part, string rel)
+        {
+            if (prompting) return;
+            var broken = new List<string>();
+            foreach (var a in AssembliesUsing(part))
+            {
+                var before = CountMateErrors(a);
+                int baseline;
+                if (!mateBaseline.TryGetValue(a.GetPathName(), out baseline)) baseline = before;
+                a.EditRebuild3();
+                var added = CountMateErrors(a) - baseline;
+                if (added > 0) broken.Add(added + " mate" + (added == 1 ? "" : "s") + " in " + Path.GetFileName(a.GetPathName()));
+            }
+            if (broken.Count == 0) return;
+            var sig = string.Join(", ", broken);
+            string ok;
+            if (brokenOk.TryGetValue(rel, out ok) && ok == sig) return; // already said "share anyway" for exactly this
+            prompting = true;
+            try
+            {
+                var answer = sw.SendMsgToUser2("SolidSync: this save of " + Path.GetFileName(rel) + " breaks " + sig + ".\n\n"
+                    + "Yes = share it with the team anyway.\nNo = keep it as a private draft until you fix the mates (Publish when ready).",
+                    (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbYesNo);
+                if (answer == (int)swMessageBoxResult_e.swMbHitYes) brokenOk[rel] = sig;
+                else
+                {
+                    var err = Engine.StartDraft(rel);
+                    if (err != null) sw.SendMsgToUser2("SolidSync: " + err, (int)swMessageBoxIcon_e.swMbWarning, (int)swMessageBoxBtn_e.swMbOk);
+                }
+            }
+            finally { prompting = false; }
+        }
+
+        // An STL copy for the web viewer, at most once a minute per file (autosave saves often).
+        readonly Dictionary<string, DateTime> lastExport = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> savedPreview = new System.Collections.Concurrent.ConcurrentDictionary<string, byte[]>();
+
+        void ExportPreview(ModelDoc2 doc, string rel)
+        {
+            var type = doc.GetType();
+            if (type != (int)swDocumentTypes_e.swDocPART && type != (int)swDocumentTypes_e.swDocASSEMBLY) return;
+            DateTime last;
+            if (lastExport.TryGetValue(rel, out last) && (DateTime.Now - last).TotalSeconds < 60) return;
+            lastExport[rel] = DateTime.Now;
+            var tmp = Path.Combine(Path.GetTempPath(), "solidsync-" + Guid.NewGuid().ToString("N") + ".stl");
+            try
+            {
+                int errors = 0, warnings = 0;
+                var ok = doc.Extension.SaveAs(tmp, (int)swSaveAsVersion_e.swSaveAsCurrentVersion, (int)swSaveAsOptions_e.swSaveAsOptions_Copy | (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+                    null, ref errors, ref warnings);
+                if (ok && File.Exists(tmp)) savedPreview[rel.ToLowerInvariant()] = File.ReadAllBytes(tmp);
+                else Util.Log("preview export of " + rel + " failed: errors=" + errors);
+            }
+            catch (Exception e) { Util.Log("preview export of " + rel + ": " + e.Message); }
+            finally { try { File.Delete(tmp); } catch { } }
         }
 
         // The feature tree as JSON (name, type, dimensions), used to describe what changed between two saves.
@@ -240,6 +321,7 @@ namespace SolidSync
             var err = Engine.TryLock(path);
             if (err == null)
             {
+                try { RememberMates(); } catch (Exception e) { Util.Log("mate baseline: " + e.Message); }
                 if (doc != null && doc.IsOpenedReadOnly())
                 {
                     var dirty = doc.GetSaveFlag();

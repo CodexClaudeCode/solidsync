@@ -242,3 +242,104 @@ test('websocket gets hello, presence, file.updated and lock.changed; history lis
   const h = await api('bob', 'GET', '/api/projects/demo/history?path=Sub/Case.SLDPRT');
   assert.deepEqual(h.body.versions.map((v) => v.version), [2, 1]);
 });
+
+const text = (user, url, body) => fetch(base + url, { method: 'POST',
+  headers: { Authorization: `Bearer ${tokens[user]}`, 'Content-Type': 'text/plain' }, body }).then(async (r) => ({ status: r.status, body: await r.json() }));
+const files = async (user) => (await api(user, 'GET', '/api/projects/demo/files')).body;
+
+test('version notes: author only, shown in history', async () => {
+  await put('alice', 'note.sldprt', 0, 'x');
+  assert.equal((await text('bob', '/api/projects/demo/note?path=note.sldprt&version=1', 'QUJD')).status, 403);
+  assert.equal((await text('alice', '/api/projects/demo/note?path=note.sldprt&version=1', 'no!')).status, 400);
+  assert.equal((await text('alice', '/api/projects/demo/note?path=note.sldprt&version=1', 'QUJD')).status, 200);
+  assert.equal((await api('bob', 'GET', '/api/projects/demo/history?path=note.sldprt')).body.versions[0].note, 'QUJD');
+});
+
+test('delete is soft: file leaves the list, history stays, restore brings it back; locks are respected', async () => {
+  await put('alice', 'del.sldprt', 0, 'keep me');
+  await api('bob', 'POST', '/api/projects/demo/lock', { path: 'del.sldprt' });
+  assert.equal((await api('alice', 'POST', '/api/projects/demo/delete', { path: 'del.sldprt' })).status, 423);
+  await api('bob', 'DELETE', '/api/projects/demo/lock?path=del.sldprt');
+  assert.equal((await api('alice', 'POST', '/api/projects/demo/delete', { path: 'del.sldprt' })).status, 200);
+  const l = await files('bob');
+  assert.equal(l.files.some((f) => f.path === 'del.sldprt'), false);
+  assert.equal(l.deleted.find((f) => f.path === 'del.sldprt').author, 'alice');
+  assert.equal((await api('alice', 'POST', '/api/projects/demo/delete', { path: 'del.sldprt' })).status, 404, 'already deleted');
+  const h = (await api('bob', 'GET', '/api/projects/demo/history?path=del.sldprt')).body.versions;
+  assert.deepEqual(h.map((v) => [v.version, v.deleted]), [[2, true], [1, false]]);
+  assert.equal((await api('bob', 'POST', '/api/projects/demo/restore', { path: 'del.sldprt', version: 2 })).status, 400);
+  const r = await api('bob', 'POST', '/api/projects/demo/restore', { path: 'del.sldprt', version: 1 });
+  assert.equal(r.body.version, 3, 'same bytes as the deletion, still restored');
+  assert.equal((await files('alice')).files.some((f) => f.path === 'del.sldprt'), true);
+  assert.equal((await api('carol', 'GET', '/api/projects/demo/file?path=del.sldprt')).body.toString(), 'keep me');
+});
+
+test('rename: new name gets the content, old name is deleted, clashes refused', async () => {
+  await put('alice', 'old.sldprt', 0, 'content');
+  await put('alice', 'taken.sldprt', 0, 'other');
+  assert.equal((await api('bob', 'POST', '/api/projects/demo/rename', { path: 'old.sldprt', to: 'taken.sldprt' })).status, 409);
+  assert.equal((await api('bob', 'POST', '/api/projects/demo/rename', { path: 'old.sldprt', to: '../x' })).status, 400);
+  const r = await api('bob', 'POST', '/api/projects/demo/rename', { path: 'old.sldprt', to: 'new.sldprt' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.renamedFrom, 'old.sldprt');
+  const l = await files('carol');
+  assert.equal(l.files.find((f) => f.path === 'new.sldprt').version, 1);
+  assert.equal(l.deleted.some((f) => f.path === 'old.sldprt'), true);
+  assert.equal((await api('carol', 'GET', '/api/projects/demo/file?path=new.sldprt')).body.toString(), 'content');
+});
+
+test('drafts need your lock, are kept, and only their author sees them', async () => {
+  await put('alice', 'draft.sldprt', 0, 'published');
+  const putD = (user, data) => api(user, 'PUT', '/api/projects/demo/draft?path=draft.sldprt', Buffer.from(data));
+  assert.equal((await putD('alice', 'd1')).status, 423, 'no lock');
+  await api('alice', 'POST', '/api/projects/demo/lock', { path: 'draft.sldprt' });
+  assert.equal((await putD('alice', 'd1')).body.n, 1);
+  assert.equal((await putD('alice', 'd2')).body.n, 2);
+  assert.equal((await putD('bob', 'x')).status, 423);
+  assert.equal((await api('alice', 'GET', '/api/projects/demo/drafts?path=draft.sldprt')).body.drafts.length, 2);
+  assert.equal((await api('bob', 'GET', '/api/projects/demo/drafts?path=draft.sldprt')).body.drafts.length, 0);
+  assert.equal((await api('alice', 'GET', '/api/projects/demo/draft?path=draft.sldprt&n=1')).body.toString(), 'd1');
+  assert.equal((await api('bob', 'GET', '/api/projects/demo/draft?path=draft.sldprt&n=1')).status, 404);
+  assert.equal((await api('bob', 'GET', '/api/projects/demo/file?path=draft.sldprt')).body.toString(), 'published', 'teammates see the published version');
+  await api('alice', 'DELETE', '/api/projects/demo/lock?path=draft.sldprt');
+});
+
+test('milestones snapshot current versions (not deleted files)', async () => {
+  assert.equal((await api('bob', 'POST', '/api/projects/demo/milestones', { name: '' })).status, 400);
+  const m = await api('bob', 'POST', '/api/projects/demo/milestones', { name: 'Sent to manufacturer' });
+  assert.equal(m.status, 201);
+  assert.equal(m.body.files['new.sldprt'], 1);
+  assert.equal('old.sldprt' in m.body.files, false);
+  await put('alice', 'new.sldprt', 1, 'changed after');
+  const list = (await api('carol', 'GET', '/api/projects/demo/milestones')).body.milestones;
+  assert.equal(list[0].name, 'Sent to manufacturer');
+  assert.equal(list[0].files['new.sldprt'], 1, 'still points at the old version');
+  assert.equal((await api('carol', 'GET', '/api/projects/demo/file?path=new.sldprt&version=1')).body.toString(), 'content');
+});
+
+test('comments notify the people named and count per file; invite code is admin only', async () => {
+  const ws = new WS(`${base.replace('http', 'ws')}/ws?project=demo`, { headers: { Authorization: `Bearer ${tokens.bob}` } });
+  const msgs = [];
+  ws.on('message', (d) => msgs.push(JSON.parse(d.toString())));
+  await new Promise((r) => ws.on('open', r));
+  assert.equal((await api('alice', 'POST', '/api/projects/demo/comments', { path: 'new.sldprt', body: 'not b64!' })).status, 400);
+  assert.equal((await api('alice', 'POST', '/api/projects/demo/comments', { path: 'new.sldprt', body: 'SGk=', to: ['bob', 'bad name!'] })).status, 201);
+  for (let i = 0; i < 100 && !msgs.some((m) => m.type === 'comment'); i++) await new Promise((r) => setTimeout(r, 20));
+  const c = msgs.find((m) => m.type === 'comment');
+  assert.deepEqual([c.from, c.to], ['alice', ['bob']]);
+  assert.equal((await files('carol')).files.find((f) => f.path === 'new.sldprt').notes, 1);
+  assert.deepEqual((await api('carol', 'GET', '/api/projects/demo/comments?path=NEW.sldprt')).body.comments.map((x) => [x.author, x.body]), [['alice', 'SGk=']]);
+  ws.close();
+  assert.equal((await api('alice', 'GET', '/auth/invite')).body.code, KEY);
+  assert.equal((await api('bob', 'GET', '/auth/invite')).status, 403);
+});
+
+test('previews: author of the version uploads, anyone downloads', async () => {
+  const v = (await files('alice')).files.find((f) => f.path === 'new.sldprt').version;
+  const up = (user) => api(user, 'PUT', `/api/projects/demo/preview?path=new.sldprt&version=${v}`, Buffer.from('stl'));
+  assert.equal((await up('bob')).status, 403);
+  assert.equal((await up('alice')).status, 200);
+  assert.equal((await api('carol', 'GET', '/api/projects/demo/preview?path=new.sldprt')).body.toString(), 'stl');
+  assert.equal((await api('carol', 'GET', '/api/projects/demo/preview?path=new.sldprt&version=1')).status, 404);
+  assert.equal((await api('carol', 'GET', '/api/projects/demo/history?path=new.sldprt')).body.versions[0].hasPreview, true);
+});

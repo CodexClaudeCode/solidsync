@@ -15,6 +15,9 @@ namespace SolidSync
         public long Size;
         public long MTime;          // LastWriteTimeUtc ticks when last synced
         public string ConflictHash; // local content already saved as a conflict copy
+        public bool Draft;          // saves go to private drafts on the server until published
+        public string DraftHash;    // last draft content uploaded
+        public long DraftSize, DraftMTime;
     }
 
     public class ServerFile
@@ -26,6 +29,7 @@ namespace SolidSync
         public string LockedBy;
         public long UpdatedAt; // ms since 1970, server time of the last save
         public List<string> OpenBy = new List<string>(); // people who have it open in SOLIDWORKS right now
+        public int Notes;                                 // comments on the file
     }
 
     // Keeps <LocalFolder> in step with the server. All network/disk work runs on one worker thread,
@@ -58,7 +62,141 @@ namespace SolidSync
         public volatile bool Paused;           // hold teammates' updates (uploads and locks still work)
         public event Action<string, string, string> Alert;   // (type "nudge"|"lock.free", file path, who asked) for me; fires on a background thread
         public Func<string, string> MetaProvider;            // project path -> change details (feature list JSON) captured when the file was saved
+        public Func<string, byte[]> PreviewProvider;         // project path -> STL bytes exported on save (for the web viewer), or null
+        public volatile string Activity;                     // "Downloading X 45%" while a transfer runs, else null
         volatile List<string> openPaths = new List<string>();
+        readonly Dictionary<string, DateTime> closedSince = new Dictionary<string, DateTime>(); // my locked files not open in SOLIDWORKS
+        DateTime lastProgress;
+
+        Action<long, long> ProgressFor(string verb, string rel)
+        {
+            return (done, total) =>
+            {
+                if ((DateTime.UtcNow - lastProgress).TotalMilliseconds < 250 && done != total) return;
+                lastProgress = DateTime.UtcNow;
+                Activity = verb + " " + Path.GetFileName(rel) + (total > 0 ? " " + (100 * done / total) + "%" : " " + (done / 1024) + " KB");
+                RaiseChanged();
+            };
+        }
+
+        // Text the server stores but can't read (encrypted in encrypted projects), as base64.
+        public string Encode(string text)
+        {
+            EnsureVault();
+            var b = System.Text.Encoding.UTF8.GetBytes(text);
+            return Convert.ToBase64String(vault != null ? vault.Encrypt(b) : b);
+        }
+
+        static string Fail(Exception e)
+        {
+            var api = e as ApiException;
+            if (api != null) return api.Status == 423 ? api.LockedBy + " is editing it right now." : api.Message;
+            return e is WebException ? "Can't reach the SolidSync server: " + e.Message : e.Message;
+        }
+
+        // ---- version notes, comments, milestones, delete / rename (UI thread; return null or an error message)
+
+        public string SetNote(string rel, int version, string text)
+        {
+            try { api.SetNote(rel, version, Encode(text)); return null; } catch (Exception e) { return Fail(e); }
+        }
+
+        public List<Dictionary<string, object>> Comments(string rel)
+        {
+            return ((IEnumerable)api.Comments(rel)["comments"]).Cast<Dictionary<string, object>>().ToList();
+        }
+
+        // "@Name" in the text notifies that teammate.
+        public string AddComment(string rel, string text)
+        {
+            var to = System.Text.RegularExpressions.Regex.Matches(text, @"@([\w.\-]+)").Cast<System.Text.RegularExpressions.Match>()
+                .Select(m => m.Groups[1].Value).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            try { api.AddComment(rel, Encode(text), to); wake.Set(); return null; } catch (Exception e) { return Fail(e); }
+        }
+
+        public List<Dictionary<string, object>> Milestones()
+        {
+            return ((IEnumerable)api.Milestones()["milestones"]).Cast<Dictionary<string, object>>().ToList();
+        }
+
+        public string CreateMilestone(string name)
+        {
+            try { api.CreateMilestone(name); Note("Milestone \"" + name + "\" saved"); return null; } catch (Exception e) { return Fail(e); }
+        }
+
+        // Writes every file of a milestone, at its version then, into a separate folder. Returns null or an error message.
+        public string DownloadMilestone(Dictionary<string, object> files, string folder, Action<int, int> progress)
+        {
+            try
+            {
+                EnsureVault();
+                var i = 0;
+                foreach (var kv in files)
+                {
+                    var target = Path.Combine(folder, kv.Key.Replace('/', '\\'));
+                    if (!Path.GetFullPath(target).StartsWith(Path.GetFullPath(folder), StringComparison.OrdinalIgnoreCase)) continue;
+                    Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    var tmp = target + ".download";
+                    api.Download(kv.Key, tmp, Convert.ToInt32(kv.Value));
+                    if (vault != null) File.WriteAllBytes(tmp, vault.Decrypt(File.ReadAllBytes(tmp)));
+                    if (File.Exists(target)) File.Delete(target);
+                    File.Move(tmp, target);
+                    if (progress != null) progress(++i, files.Count);
+                }
+                return null;
+            }
+            catch (Exception e) { return Fail(e); }
+        }
+
+        // Delete for everyone: nothing is erased (it can be restored from History); teammates' copies move to .solidsync\deleted.
+        public string Delete(string rel)
+        {
+            try { api.Delete(rel); Note("Deleted " + rel + " for everyone (restore it from History)"); wake.Set(); return null; }
+            catch (Exception e) { return Fail(e); }
+        }
+
+        public string Rename(string rel, string newRel)
+        {
+            try { api.Rename(rel, newRel); Note("Renamed " + rel + " to " + newRel); wake.Set(); return null; }
+            catch (Exception e) { return Fail(e); }
+        }
+
+        // ---- draft mode: while on, your saves are kept on the server privately; Publish makes them a normal version.
+
+        public bool IsDraft(string rel)
+        {
+            FileState st;
+            lock (gate) return rel != null && state.TryGetValue(Key(rel), out st) && st.Draft;
+        }
+
+        public string StartDraft(string rel)
+        {
+            var key = Key(rel);
+            lock (gate)
+            {
+                FileState st;
+                if (!myLocks.ContainsKey(key)) return "Lock " + Path.GetFileName(rel) + " first.";
+                if (!state.TryGetValue(key, out st)) return Path.GetFileName(rel) + " isn't uploaded yet.";
+                st.Draft = true;
+            }
+            Note("Draft mode on for " + rel + ": your saves stay private until you publish");
+            SaveState();
+            RaiseChanged();
+            return null;
+        }
+
+        public void Publish(string rel)
+        {
+            var key = Key(rel);
+            lock (gate)
+            {
+                FileState st;
+                if (state.TryGetValue(key, out st)) { st.Draft = false; st.DraftHash = null; }
+                savedNew.Add(key);
+            }
+            Note("Publishing " + rel + " to the team");
+            wake.Set();
+        }
 
         // Tell the server which project files are open in SOLIDWORKS (shown to teammates as "who has it open").
         public void SetOpen(List<string> rels)
@@ -179,6 +317,7 @@ namespace SolidSync
                 var includeNew = uploadNew;
                 uploadNew = false;
                 SyncNow(includeNew);
+                ReleaseIdleLocks();
                 List<string> rel;
                 lock (gate) { rel = pendingRelease.ToList(); }
                 foreach (var full in rel)
@@ -202,14 +341,42 @@ namespace SolidSync
             RaiseChanged();
         }
 
+        // A lock on a file you haven't had open in SOLIDWORKS for AutoReleaseMinutes is released (never drafts or unsaved work).
+        void ReleaseIdleLocks()
+        {
+            if (Cfg.AutoReleaseMinutes <= 0) return;
+            var open = new HashSet<string>(openPaths.Select(Key));
+            List<string> mine;
+            lock (gate) mine = myLocks.Keys.ToList();
+            foreach (var key in mine)
+            {
+                if (open.Contains(key) || IsDraftKey(key)) { closedSince.Remove(key); continue; }
+                DateTime since;
+                if (!closedSince.TryGetValue(key, out since)) { closedSince[key] = DateTime.UtcNow; continue; }
+                if ((DateTime.UtcNow - since).TotalMinutes < Cfg.AutoReleaseMinutes) continue;
+                closedSince.Remove(key);
+                ServerFile sf;
+                lock (gate) server.TryGetValue(key, out sf);
+                if (TryRelease(key)) Note("Released " + (sf != null ? sf.Path : key) + " (not open for " + Cfg.AutoReleaseMinutes + " min)");
+            }
+            foreach (var k in closedSince.Keys.ToList()) if (!mine.Contains(k)) closedSince.Remove(k);
+        }
+
+        bool IsDraftKey(string key)
+        {
+            FileState st;
+            lock (gate) return state.TryGetValue(key, out st) && st.Draft;
+        }
+
         void OnLive(Dictionary<string, object> m)
         {
             object v;
             if (m.TryGetValue("online", out v) && v is IEnumerable)
                 lock (gate) online = ((IEnumerable)v).Cast<object>().Select(o => (string)o).ToList();
             var type = m.ContainsKey("type") ? (string)m["type"] : "";
-            if (type == "file.updated" || type == "lock.changed" || type == "open.changed" || type == "lock.free") wake.Set();
-            if (type == "nudge" || type == "lock.free")
+            if (type == "file.updated" || type == "lock.changed" || type == "open.changed" || type == "lock.free" || type == "comment") wake.Set();
+            if (type == "milestone" && m.ContainsKey("by") && (string)m["by"] != Cfg.UserName) Note(m["by"] + " saved milestone \"" + m["name"] + "\"");
+            if (type == "nudge" || type == "lock.free" || type == "comment")
             {
                 var to = m.ContainsKey("to") ? m["to"] as IEnumerable : null;
                 var h = Alert;
@@ -249,8 +416,12 @@ namespace SolidSync
                     UpdatedAt = f["updatedAt"] == null ? 0 : Convert.ToInt64(f["updatedAt"])
                 };
                 if (f.ContainsKey("openBy") && f["openBy"] is IEnumerable) sf.OpenBy = ((IEnumerable)f["openBy"]).Cast<object>().Select(o => (string)o).ToList();
+                if (f.ContainsKey("notes") && f["notes"] != null) sf.Notes = Convert.ToInt32(f["notes"]);
                 srv[Key(sf.Path)] = sf;
             }
+            var gone = resp.ContainsKey("deleted") && resp["deleted"] is IEnumerable
+                ? ((IEnumerable)resp["deleted"]).Cast<Dictionary<string, object>>().ToList() : new List<Dictionary<string, object>>();
+            lock (gate) deletedFiles = gone;
             lock (gate)
             {
                 server = srv;
@@ -272,6 +443,29 @@ namespace SolidSync
                 if (rel != null) local[Key(rel)] = rel;
             }
 
+            // 0. deleted (or renamed away) for everyone: move my copy aside, never erase it
+            foreach (var d in gone)
+            {
+                var key = Key((string)d["path"]);
+                FileState st;
+                lock (gate) state.TryGetValue(key, out st);
+                if (st == null || !local.ContainsKey(key)) continue; // never synced here: leave it alone
+                var full = Full(local[key]);
+                try
+                {
+                    var dir = Path.Combine(Root, ".solidsync", "deleted");
+                    Directory.CreateDirectory(dir);
+                    var aside = Path.Combine(dir, Path.GetFileNameWithoutExtension(full) + "." + DateTime.Now.ToString("yyyyMMdd-HHmmss") + Path.GetExtension(full));
+                    File.SetAttributes(full, File.GetAttributes(full) & ~FileAttributes.ReadOnly);
+                    File.Move(full, aside);
+                    lock (gate) { state.Remove(key); myLocks.Remove(key); }
+                    local.Remove(key);
+                    Note((d["author"] as string ?? "Someone") + " deleted " + d["path"] + ". Your copy is in .solidsync\\deleted");
+                }
+                catch (IOException) { local.Remove(key); } // open in SOLIDWORKS: try again next round
+                catch (UnauthorizedAccessException) { local.Remove(key); }
+            }
+
             // 1. upload local changes
             foreach (var kv in local)
             {
@@ -284,6 +478,7 @@ namespace SolidSync
                 srv.TryGetValue(key, out sf);
                 var fi = new FileInfo(full);
                 if (st != null && st.Size == fi.Length && st.MTime == fi.LastWriteTimeUtc.Ticks) continue;
+                if (st != null && st.Draft && st.DraftSize == fi.Length && st.DraftMTime == fi.LastWriteTimeUtc.Ticks) continue;
                 bool wanted;
                 lock (gate) wanted = savedNew.Remove(key);
                 if (st == null && sf == null && !includeNew && !wanted) continue; // new file: waits for "Upload new files"
@@ -292,6 +487,20 @@ namespace SolidSync
                 catch (IOException) { continue; } // being written right now; next round
                 var hash = Id(data);
                 if (st != null && hash == st.Hash) { Track(key, st.Version, hash, fi); continue; } // only timestamp changed
+                if (st != null && st.Draft)
+                {
+                    if (hash != st.DraftHash)
+                        try
+                        {
+                            var d = api.UploadDraft(rel, vault != null ? vault.Encrypt(data) : data, ProgressFor("Saving draft", rel));
+                            Util.Log("draft " + rel + " #" + d["n"]);
+                        }
+                        catch (ApiException e) { Note("Draft of " + rel + " not saved: " + e.Message); continue; }
+                        finally { Activity = null; }
+                    fi.Refresh();
+                    lock (gate) { st.DraftHash = hash; st.DraftSize = fi.Length; st.DraftMTime = fi.LastWriteTimeUtc.Ticks; }
+                    continue;
+                }
                 if (sf != null && hash == sf.Hash) { Track(key, sf.Version, hash, fi); continue; }
                 if (st != null && hash == st.ConflictHash) continue; // already copied aside; download pass replaces it
                 var baseVersion = st != null ? st.Version : 0;
@@ -303,7 +512,9 @@ namespace SolidSync
                 }
                 try
                 {
-                    var r = api.Upload(rel, vault != null ? vault.Encrypt(data) : data, baseVersion, vault != null ? hash : null);
+                    Dictionary<string, object> r;
+                    try { r = api.Upload(rel, vault != null ? vault.Encrypt(data) : data, baseVersion, vault != null ? hash : null, ProgressFor("Uploading", rel)); }
+                    finally { Activity = null; }
                     Track(key, Convert.ToInt32(r["version"]), hash, fi);
                     srv[key] = new ServerFile { Path = (string)r["path"], Version = Convert.ToInt32(r["version"]), Hash = hash,
                         Author = Cfg.UserName, LockedBy = sf != null ? sf.LockedBy : null,
@@ -318,6 +529,11 @@ namespace SolidSync
                             api.SetMeta(rel, Convert.ToInt32(r["version"]), Convert.ToBase64String(vault != null ? vault.Encrypt(mb) : mb));
                         }
                         catch (Exception ex) { Util.Log("change details for " + rel + ": " + ex.Message); }
+                    var pp = PreviewProvider;
+                    var stl = pp != null && !r.ContainsKey("unchanged") ? pp(rel) : null;
+                    if (stl != null)
+                        try { api.UploadPreview(rel, Convert.ToInt32(r["version"]), vault != null ? vault.Encrypt(stl) : stl); }
+                        catch (Exception ex) { Util.Log("preview for " + rel + ": " + ex.Message); }
                 }
                 catch (ApiException e)
                 {
@@ -337,6 +553,7 @@ namespace SolidSync
                 if (exists && st == null) continue; // read failed above; next round
                 if (exists && st.Version >= sf.Version) continue;
                 if (exists && Paused) continue; // shows as "vN (have vM)" until unpaused
+                if (exists && st.Draft) continue; // my private edits win until I publish (a clash then makes a conflict copy)
                 if (exists && st.ConflictHash == null)
                 {
                     var fi = new FileInfo(full);
@@ -367,7 +584,8 @@ namespace SolidSync
             lock (gate) { FileState st; oldVersion = state.TryGetValue(key, out st) ? st.Version : 0; }
             try
             {
-                api.Download(sf.Path, tmp);
+                try { api.Download(sf.Path, tmp, 0, ProgressFor("Downloading", sf.Path)); }
+                finally { Activity = null; }
                 var plain = File.ReadAllBytes(tmp);
                 if (vault != null) { plain = vault.Decrypt(plain); File.WriteAllBytes(tmp, plain); }
                 if (Id(plain) != sf.Hash) { Util.Log("hash mismatch downloading " + sf.Path); return; }
@@ -411,7 +629,11 @@ namespace SolidSync
         {
             fi.Refresh();
             lock (gate)
-                state[key] = new FileState { Version = version, Hash = hash, Size = fi.Length, MTime = fi.LastWriteTimeUtc.Ticks };
+            {
+                FileState old;
+                var draft = state.TryGetValue(key, out old) && old.Draft; // draft mode survives a resync
+                state[key] = new FileState { Version = version, Hash = hash, Size = fi.Length, MTime = fi.LastWriteTimeUtc.Ticks, Draft = draft };
+            }
         }
 
         static void SetReadOnly(string full, bool ro)
@@ -521,6 +743,8 @@ namespace SolidSync
         }
 
         public List<ServerFile> Files() { lock (gate) return server.Values.OrderBy(f => f.Path).ToList(); }
+        List<Dictionary<string, object>> deletedFiles = new List<Dictionary<string, object>>();
+        public List<Dictionary<string, object>> Deleted() { lock (gate) return deletedFiles.ToList(); } // path, version, author, deletedAt
         public List<string> Online() { lock (gate) return online.ToList(); }
         public List<string> Notes() { lock (gate) return notes.ToList(); }
         public int LocalVersion(string path)

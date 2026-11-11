@@ -34,7 +34,7 @@ namespace SolidSync
             return r;
         }
 
-        static HttpWebResponse Send(HttpWebRequest r, byte[] body, string contentType)
+        static HttpWebResponse Send(HttpWebRequest r, byte[] body, string contentType, Action<long, long> progress = null)
         {
             try
             {
@@ -42,7 +42,13 @@ namespace SolidSync
                 {
                     r.ContentType = contentType;
                     r.ContentLength = body.Length;
-                    using (var s = r.GetRequestStream()) s.Write(body, 0, body.Length);
+                    if (progress != null) r.AllowWriteStreamBuffering = false; // so progress reflects bytes actually sent
+                    using (var s = r.GetRequestStream())
+                        for (var at = 0; at < body.Length; at += 65536)
+                        {
+                            s.Write(body, at, Math.Min(65536, body.Length - at));
+                            if (progress != null) progress(Math.Min(at + 65536, body.Length), body.Length);
+                        }
                 }
                 return (HttpWebResponse)r.GetResponse();
             }
@@ -87,21 +93,87 @@ namespace SolidSync
 
         public Dictionary<string, object> ListFiles() { return SendJson(Req("GET", Proj("/files")), null); }
 
-        public void Download(string path, string toFile)
+        // version 0 = current. progress(bytes so far, total or -1).
+        public void Download(string path, string toFile, int version = 0, Action<long, long> progress = null)
         {
-            using (var resp = Send(Req("GET", Proj("/file?path=" + Q(path))), null, null))
-            using (var src = resp.GetResponseStream())
-            using (var dst = File.Create(toFile))
-                src.CopyTo(dst);
+            Fetch(Proj("/file?path=" + Q(path) + (version > 0 ? "&version=" + version : "")), toFile, progress);
         }
 
-        public Dictionary<string, object> Upload(string path, byte[] data, int baseVersion, string contentId)
+        void Fetch(string url, string toFile, Action<long, long> progress)
+        {
+            using (var resp = Send(Req("GET", url), null, null))
+            using (var src = resp.GetResponseStream())
+            using (var dst = File.Create(toFile))
+            {
+                var buf = new byte[65536];
+                long done = 0;
+                int n;
+                while ((n = src.Read(buf, 0, buf.Length)) > 0)
+                {
+                    dst.Write(buf, 0, n);
+                    done += n;
+                    if (progress != null) progress(done, resp.ContentLength);
+                }
+            }
+        }
+
+        public Dictionary<string, object> Upload(string path, byte[] data, int baseVersion, string contentId, Action<long, long> progress = null)
         {
             var r = Req("PUT", Proj("/file?path=" + Q(path) + "&baseVersion=" + baseVersion + (contentId != null ? "&chash=" + contentId : "")));
-            using (var resp = Send(r, data, "application/octet-stream"))
+            return Read(Send(r, data, "application/octet-stream", progress));
+        }
+
+        static Dictionary<string, object> Read(HttpWebResponse resp)
+        {
+            using (resp)
             using (var sr = new StreamReader(resp.GetResponseStream()))
                 return Util.Json.Deserialize<Dictionary<string, object>>(sr.ReadToEnd());
         }
+
+        // A draft save: kept on the server, visible only to you, until published.
+        public Dictionary<string, object> UploadDraft(string path, byte[] data, Action<long, long> progress = null)
+        {
+            return Read(Send(Req("PUT", Proj("/draft?path=" + Q(path))), data, "application/octet-stream", progress));
+        }
+
+        public void UploadPreview(string path, int version, byte[] data)
+        {
+            Read(Send(Req("PUT", Proj("/preview?path=" + Q(path) + "&version=" + version)), data, "application/octet-stream"));
+        }
+
+        public void SetNote(string path, int version, string base64)
+        {
+            Read(Send(Req("POST", Proj("/note?path=" + Q(path) + "&version=" + version)), Encoding.ASCII.GetBytes(base64), "text/plain"));
+        }
+
+        public Dictionary<string, object> Delete(string path)
+        {
+            return SendJson(Req("POST", Proj("/delete")), new Dictionary<string, object> { { "path", path.Replace('\\', '/') } });
+        }
+
+        public Dictionary<string, object> Rename(string path, string to)
+        {
+            return SendJson(Req("POST", Proj("/rename")), new Dictionary<string, object> { { "path", path.Replace('\\', '/') }, { "to", to.Replace('\\', '/') } });
+        }
+
+        public Dictionary<string, object> Milestones() { return SendJson(Req("GET", Proj("/milestones")), null); }
+        public Dictionary<string, object> CreateMilestone(string name)
+        {
+            return SendJson(Req("POST", Proj("/milestones")), new Dictionary<string, object> { { "name", name } });
+        }
+
+        public Dictionary<string, object> Comments(string path) { return SendJson(Req("GET", Proj("/comments?path=" + Q(path))), null); }
+        public void AddComment(string path, string base64, List<string> to)
+        {
+            SendJson(Req("POST", Proj("/comments")), new Dictionary<string, object> { { "path", path.Replace('\\', '/') }, { "body", base64 }, { "to", to } });
+        }
+
+        // ---- account / admin
+        string AuthUrl(string rel) { return cfg.ServerUrl.TrimEnd('/') + "/auth" + rel; }
+        public Dictionary<string, object> Me() { return SendJson(Req("GET", AuthUrl("/me")), null); }
+        public Dictionary<string, object> Users() { return SendJson(Req("GET", AuthUrl("/users")), null); }
+        public void RemoveUser(string email) { SendJson(Req("DELETE", AuthUrl("/users?email=" + Uri.EscapeDataString(email))), null); }
+        public string InviteCode() { return (string)SendJson(Req("GET", AuthUrl("/invite")), null)["code"]; }
 
         public Dictionary<string, object> Lock(string path, int version)
         {

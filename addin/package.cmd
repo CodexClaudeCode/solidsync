@@ -7,6 +7,7 @@ mkdir dist\pkg
 copy /y bin\SolidSync.Addin.dll dist\pkg\ >nul
 copy /y bin\SolidWorks.Interop.*.dll dist\pkg\ >nul
 copy /y install.cmd dist\pkg\ >nul
+copy /y install-user.cmd dist\pkg\ >nul
 powershell -NoProfile -Command "Compress-Archive -Force -Path dist\pkg\* -DestinationPath dist\SolidSync-addin.zip"
 rmdir /s /q dist\pkg
 echo Created dist\SolidSync-addin.zip
