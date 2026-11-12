@@ -76,6 +76,7 @@ $lb = $t.GetField('files', $bf).GetValue($ctl)
 for ($i = 0; $i -lt $lb.Items.Count; $i++) { if ($lb.Items[$i].Rel -eq 'Gear_32T.SLDPRT') { $lb.SelectedIndex = $i } }
 $lb.TopIndex = 0
 for ($i = 0; $i -lt 8; $i++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400; $ctl.RefreshFrom($engine) }   # let thumbnails arrive
+$engine.Paused = $false; $engine.RequestSync(); Start-Sleep 2; $ctl.RefreshFrom($engine)
 $r = $ctl.RectangleToScreen($ctl.ClientRectangle)
 $bmp = New-Object System.Drawing.Bitmap $r.Width, $r.Height
 $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -88,7 +89,8 @@ $s = Find $ctl 'GlassSearch'
 $box = $s.GetType().GetField('box', $bf).GetValue($s); $box.Visible = $true; $box.Text = 'hous'
 Shot 'preview-2.png'
 $box.Text = ''; $box.Visible = $false
-# third: a teammate nudges you
+# third: a teammate nudges you (the search above cleared the selection, so pick Gear_32T again)
+for ($i = 0; $i -lt $lb.Items.Count; $i++) { if ($lb.Items[$i].Rel -eq 'Gear_32T.SLDPRT') { $lb.SelectedIndex = $i } }
 $ctl.ShowAlert('nudge', 'Gear_32T.SLDPRT', 'Bob')
 Shot 'preview-3.png'
 $form.Close()

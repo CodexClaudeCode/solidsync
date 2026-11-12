@@ -10,6 +10,9 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SolidWorks.Interop.swpublished;
 
+// File version only: AssemblyVersion stays 0.0.0.0 so the existing COM registration keeps loading the DLL without re-registering.
+[assembly: System.Reflection.AssemblyFileVersion("2.0.0.0")]
+
 namespace SolidSync
 {
     [ComVisible(true)]
@@ -17,6 +20,7 @@ namespace SolidSync
     [ProgId("SolidSync.Addin")]
     public class SwAddin : ISwAddin
     {
+        public const string Version = "2.0";   // shown next to the name in the panel
         SldWorks sw;
         TaskpaneView pane;
         internal TaskPaneControl Ui;
