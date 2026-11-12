@@ -1,8 +1,8 @@
 # SolidSync
 
-[![Watch the SolidSync how-to video](docs/video-thumb.jpg)](https://github.com/CodexClaudeCode/solidsync/raw/main/docs/SolidSync-how-to.mp4)
+![SolidSync how-to](docs/SolidSync-how-to.gif)
 
-**[Watch the 90-second how-to](https://github.com/CodexClaudeCode/solidsync/raw/main/docs/SolidSync-how-to.mp4)**: what the panel shows, how to lock, edit, save and release a part, and how to install it.
+**[Full-quality video (MP4)](https://github.com/CodexClaudeCode/solidsync/raw/main/docs/SolidSync-how-to.mp4)**: what the panel shows, how to lock, edit, save and release a part, and how to install it.
 
 "Dropbox that understands SOLIDWORKS" for small teams: cloud sync, automatic edit locks, and a teammate's saved part reloading in your assembly within seconds.
 
