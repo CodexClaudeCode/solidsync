@@ -19,6 +19,8 @@ namespace SolidSync
         public bool Expandable, Expanded;
         public bool IsOpen;            // open in SOLIDWORKS right now
         public string Parent;          // search results: the assembly that uses this part
+        public string Bin;             // shelf position inside its assembly, e.g. "G-04"
+        public int Locked;             // assemblies: how many of their direct parts are locked
     }
 
     // Side panel inside SOLIDWORKS.
@@ -35,6 +37,11 @@ namespace SolidSync
         IconLink tourLink;
         bool tourSeen = File.Exists(TourFlag);
         readonly Thumbs thumbs = new Thumbs();
+        readonly LockBoard board = new LockBoard { Visible = false };
+        readonly Bench bench = new Bench();
+        readonly FileCard card = new FileCard();
+        Panel benchWrap;
+        readonly Panel topStack = new Panel { Dock = DockStyle.Top, BackColor = Theme.Backdrop, Visible = false };
         readonly GlassSearch search = new GlassSearch("Search files by name...") { Dock = DockStyle.Top };
         readonly ActiveStrip strip = new ActiveStrip { Dock = DockStyle.Top, Visible = false };
         readonly AlertBanner banner = new AlertBanner { Dock = DockStyle.Top, Visible = false };
@@ -66,11 +73,12 @@ namespace SolidSync
             Font = Theme.Body;
             BackColor = Theme.Backdrop;
             ForeColor = Theme.Text;
-            Padding = new Padding(10, 10, 10, 8);
+            Padding = Padding.Empty;
 
-            // actions: three glass buttons + quiet links
-            var actions = new Panel { Dock = DockStyle.Top, Height = 78, BackColor = Theme.Backdrop, Padding = new Padding(0, 10, 0, 0) };
-            var main = new TableLayoutPanel { Dock = DockStyle.Top, Height = 36, ColumnCount = 4, BackColor = Theme.Backdrop };
+            // the selected file's card and its action buttons, docked at the bottom
+            var selPanel = new Panel { Dock = DockStyle.Bottom, Height = 118, BackColor = Color.White, Padding = new Padding(10, 9, 10, 10) };
+            selPanel.Paint += (s, e) => { using (var b = new SolidBrush(Theme.Text)) e.Graphics.FillRectangle(b, 0, 0, selPanel.Width, 1); };
+            var main = new TableLayoutPanel { Dock = DockStyle.Top, Height = 32, ColumnCount = 4, BackColor = Color.White };
             for (var i = 0; i < 4; i++) main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
             mainRow = main;
             lockBtn = Btn("Lock", "Take the edit lock so you can change and save the selected file", true, (s, e) => WithSelected(addin.LockFromPane));
@@ -78,9 +86,12 @@ namespace SolidSync
             historyBtn = Btn("History", "Every saved version of the selected file; restore one", false, (s, e) => WithSelected(ShowHistory));
             hideBtn = Btn("Hide", "Tuck the selected file into the Hidden tab (Delete key does the same). Nothing is deleted for your team.", false,
                 (s, e) => WithSelected(rel => SetHidden(rel, !hidden.Contains(rel))));
-            foreach (var b in new[] { lockBtn, releaseBtn, historyBtn, hideBtn }) { b.Dock = DockStyle.Fill; b.Margin = new Padding(0, 0, 6, 0); main.Controls.Add(b); }
+            foreach (var b in new[] { lockBtn, releaseBtn, historyBtn, hideBtn }) { b.Dock = DockStyle.Fill; b.Margin = new Padding(0, 0, 5, 0); main.Controls.Add(b); }
             hideBtn.Margin = Padding.Empty;
-            var quiet = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 32, Padding = new Padding(0, 4, 0, 0), BackColor = Theme.Backdrop };
+            selPanel.Controls.Add(main);
+            selPanel.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8, BackColor = Color.White });
+            selPanel.Controls.Add(card);
+            var quiet = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38, Padding = new Padding(6, 6, 6, 0), BackColor = Theme.Backdrop };
             quietRow = quiet;
             quiet.Controls.Add(Link("Sync", "Check the server right away", Theme.IconSync, () => { if (addin != null && addin.Engine != null) addin.Engine.RequestSync(); }));
             quiet.Controls.Add(Link("Upload", "Upload files you copied into the project folder", Theme.IconUpload, () =>
@@ -106,16 +117,26 @@ namespace SolidSync
                 TextRenderer.DrawText(g, "?", Theme.Label, r, p.Color, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }, StartTour);
             quiet.Controls.Add(tourLink);
-            actions.Controls.Add(quiet);
-            actions.Controls.Add(main);
+
+            // your bench: files you're editing or drafting
+            var benchWrap = new Panel { Dock = DockStyle.Top, BackColor = Theme.Backdrop, Padding = new Padding(10, 10, 10, 0), Visible = false };
+            benchWrap.Controls.Add(bench);
+            bench.Dock = DockStyle.Fill;
+            this.benchWrap = benchWrap;
+            bench.Act += (rel, draft) => { if (draft) ToggleDraft(rel); else if (addin != null) addin.ReleaseFromPane(rel); if (last != null) RefreshFrom(last); };
+            bench.Pick += rel =>
+            {
+                var i = files.Items.Cast<FileRow>().ToList().FindIndex(r => string.Equals(r.Rel, rel, StringComparison.OrdinalIgnoreCase));
+                if (i >= 0) { files.SelectedIndex = i; files.Focus(); }
+            };
 
             // files card: tabs + list
-            var filesCard = new GlassPanel { Dock = DockStyle.Fill, Padding = new Padding(8, 8, 8, 12) };
+            var filesCard = new GlassPanel { Dock = DockStyle.Fill, Padding = new Padding(10, 4, 10, 8) };
             tabs.SelectedChanged += (s, e) => { if (last != null) RefreshFrom(last); };
             files.MeasureItem += (s, e) =>
             {
                 var row = e.Index >= 0 && e.Index < files.Items.Count ? files.Items[e.Index] as FileRow : null;
-                e.ItemHeight = row == null ? 40 : row.Kind == "section" ? 28 : row.Depth == 0 ? 48 : 40;
+                e.ItemHeight = row == null ? 28 : row.Kind == "section" ? 24 : row.Expandable ? 28 : 28;
             };
             files.DrawItem += DrawFile;
             files.SelectedIndexChanged += (s, e) => { UpdateButtons(); files.Invalidate(); };
@@ -135,7 +156,7 @@ namespace SolidSync
                 var i = files.IndexFromPoint(e.Location);
                 if (i < 0) return;
                 var row = files.Items[i] as FileRow;
-                if (row != null && row.Expandable && e.X < 36 + row.Depth * 18) { Toggle(row); return; }
+                if (row != null && row.Expandable && e.X < Indent(row) + 26) { Toggle(row); return; }
                 if (e.Button == MouseButtons.Right) files.SelectedIndex = i;
             };
             files.KeyDown += (s, e) =>
@@ -186,15 +207,16 @@ namespace SolidSync
             poll.Start();
             filesCard.Controls.Add(files);
             filesCard.Controls.Add(empty);
-            filesCard.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 6, BackColor = Theme.Card });
-            filesCard.Controls.Add(tabs);
             filesCard.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8, BackColor = Theme.Card });
+            filesCard.Controls.Add(tabs);
+            filesCard.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 7, BackColor = Theme.Card });
             filesCard.Controls.Add(search);
             filesCard.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8, BackColor = Theme.Card, Name = "stripGap" });
             filesCard.Controls.Add(strip);
 
             // activity card
-            var activityCard = new GlassPanel { Dock = DockStyle.Bottom, Height = 136, Padding = new Padding(14, 10, 12, 12) };
+            var activityCard = new GlassPanel { Dock = DockStyle.Bottom, Height = 96, Padding = new Padding(10, 6, 10, 4) };
+            activityCard.Paint += (s, e) => { using (var b = new SolidBrush(Theme.Border)) e.Graphics.FillRectangle(b, 0, 0, activityCard.Width, 1); };
             this.activityCard = activityCard;
             Resize += (s, e) => { if (tourStep >= 0) ShowStep(tourStep); };
             var actTitle = new Label { Text = "ACTIVITY", Dock = DockStyle.Top, Height = 20, ForeColor = Theme.Muted, Font = Theme.Label,
@@ -214,12 +236,17 @@ namespace SolidSync
 
             // dock order: fill first, then bottom edge outward, then top edge outward
             Controls.Add(filesCard);
-            Controls.Add(Gap(DockStyle.Bottom, 8));
+            Controls.Add(selPanel);
             Controls.Add(activityCard);
-            Controls.Add(Gap(DockStyle.Bottom, 4));
             Controls.Add(pause);
-            Controls.Add(Gap(DockStyle.Top, 4));
-            Controls.Add(actions);
+            Controls.Add(quiet);
+            // the lockout board and your bench, stacked by hand so the red board always sits right under the header
+            board.Dock = DockStyle.None;
+            benchWrap.Dock = DockStyle.None;
+            board.Anchor = benchWrap.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            topStack.Controls.Add(board);
+            topStack.Controls.Add(benchWrap);
+            Controls.Add(topStack);
             Controls.Add(header);
             Controls.Add(banner);
             banner.Dismiss.Click += (s, e) => banner.Visible = false;
@@ -319,6 +346,7 @@ namespace SolidSync
                 {
                     r.Expandable = true;
                     r.Children = kids.Count;
+                    r.Locked = kids.Count(k => { ServerFile kf; return byKey.TryGetValue(k.ToLowerInvariant(), out kf) && kf.LockedBy != null; });
                     r.Expanded = !collapsed.Contains(f.Path);
                     tree.Add(r);
                     if (!r.Expanded) return;
@@ -338,6 +366,18 @@ namespace SolidSync
             }
 
             var loose = byKey.Values.Where(f => !IsContainer(f.Path) && !used.Contains(f.Path)).OrderBy(f => f.Path).Select(row).ToList();
+            // shelf positions: parts numbered inside the assembly that holds them (G-01, G-02 in Gearbox), loose parts P-01...
+            var count = new Dictionary<int, int>();
+            var prefix = new Dictionary<int, string>();
+            foreach (var r in tree.Where(x => x.Kind == "file"))
+            {
+                if (r.Expandable) { prefix[r.Depth + 1] = r.Name.Substring(0, 1).ToUpperInvariant(); count[r.Depth + 1] = 0; continue; }
+                if (r.Depth == 0) continue;
+                int n; count.TryGetValue(r.Depth, out n); count[r.Depth] = ++n;
+                string p; prefix.TryGetValue(r.Depth, out p);
+                r.Bin = (p ?? "#") + "-" + n.ToString("00");
+            }
+            for (var i = 0; i < loose.Count; i++) loose[i].Bin = "P-" + (i + 1).ToString("00");
             var gone = e.Files().Where(f => hidden.Contains(f.Path)).OrderBy(f => f.Path).Select(row).ToList();
             return new[] { tree, loose, gone };
         }
@@ -477,87 +517,96 @@ namespace SolidSync
             }
 
             var selected = (e.State & DrawItemState.Selected) != 0;
-            var tile = new RectangleF(r.X + 1.5f, r.Y + 1.5f, r.Width - 3, r.Height - 3);
-            if (selected)
-            {
-                using (var path = Theme.Round(tile, 9))
-                using (var b = new LinearGradientBrush(tile, Color.FromArgb(240, 240, 243), Color.FromArgb(232, 232, 236), 90f)) g.FillPath(b, path);
-                Theme.Stroke(g, tile, 9, Color.FromArgb(222, 223, 228));
-            }
-            else if (e.Index == hover) Theme.Fill(g, tile, 9, Theme.Hover);
-            if (row.State == "mine" || row.State == "other")
-                Theme.Fill(g, new RectangleF(r.X + 2, r.Y + 10, 3, r.Height - 20), 1.5f, row.State == "mine" ? Theme.Accent : Theme.Red);
-
-            var indent = 8 + row.Depth * 18;
-            if (row.Depth > 0)
-                using (var p = new Pen(Theme.Border))
-                {
-                    var gx = indent - 7;
-                    var mid = r.Y + r.Height / 2;
-                    var next = e.Index + 1 < files.Items.Count ? files.Items[e.Index + 1] as FileRow : null;
-                    g.DrawLine(p, gx, r.Y, gx, next != null && next.Kind == "file" && next.Depth >= row.Depth ? r.Bottom : mid);
-                    g.DrawLine(p, gx, mid, gx + 6, mid);
-                }
-            if (row.Expandable) Theme.Chevron(g, new RectangleF(indent, r.Y + (r.Height - 16) / 2f, 16, 16), Theme.Muted, row.Expanded);
-            var glyphX = indent + (row.Expandable ? 18 : row.Depth == 0 ? 2 : 2);
-
-            var ext = Path.GetExtension(row.Name).ToLowerInvariant();
-            var gs = row.Depth == 0 ? 30f : 26f;
-            var glyph = new RectangleF(r.X + glyphX, r.Y + (r.Height - gs) / 2, gs, gs);
-            var thumb = row.Rel != null && last != null ? thumbs.Get(last.FullPath(row.Rel)) : null;
-            if (thumb != null)
-            {
-                using (var path = Theme.Round(glyph, 6))
-                {
-                    g.FillPath(Brushes.White, path);
-                    var clip = g.Clip;
-                    g.SetClip(path);
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.DrawImage(thumb, glyph);
-                    g.Clip = clip;
-                }
-                Theme.Stroke(g, glyph, 6, Theme.Border);
-            }
-            else Theme.FileGlyph(g, glyph, ext, row.State == "outside");
-
-            var right = r.Right - 10;
+            var x0 = r.X + Indent(row);
             var cy = r.Y + r.Height / 2;
-            var pillLeft = right;
-            // teammates who have this file open right now (not locked, just open): small initials, so you see them coming
-            var watchers = row.F == null ? new List<string>() : row.F.OpenBy.Where(n => n != me && n != row.F.LockedBy).Take(3).ToList();
-            if (row.State == "mine" && last != null && last.IsDraft(row.Rel)) pillLeft = Theme.Pill(g, "Draft", Theme.Text, Color.White, right, cy, Theme.Accent);
-            else if (row.State == "mine") pillLeft = Theme.Pill(g, "Editing", Color.White, Theme.Accent, right, cy);
-            else if (row.State == "other") { pillLeft = Theme.Pill(g, row.F.LockedBy, Theme.Red, Theme.RedSoft, right, cy); Theme.Lock(g, pillLeft - 14, cy - 6, Theme.Red); pillLeft -= 16; }
-            else if (row.State == "update") pillLeft = Theme.Pill(g, "Update", Theme.Text, Color.White, right, cy, Theme.Border);
-            else if (row.State == "outside") pillLeft = Theme.Pill(g, "Not synced", Theme.Red, Color.White, right, cy, Theme.Red);
+            var ext = Path.GetExtension(row.Name).ToLowerInvariant();
+            var stem = Path.GetFileNameWithoutExtension(row.Name);
+            var drafting = row.State == "mine" && last != null && last.IsDraft(row.Rel);
 
-            for (var i = 0; i < watchers.Count; i++)
+            // the state marker at the right: lockout tag, draft tag, update box or "not synced"; returns where text must stop
+            Func<int, bool, int> marker = (right, onRail) =>
             {
-                var av = new RectangleF(pillLeft - 22 - i * 14, cy - 9, 18, 18);
-                using (var b = new LinearGradientBrush(av, Color.FromArgb(72, 74, 80), Color.FromArgb(26, 27, 31), 90f)) g.FillEllipse(b, av);
-                using (var p = new Pen(Theme.Card, 1.5f)) g.DrawEllipse(p, av);
-                TextRenderer.DrawText(g, Theme.Initials(watchers[i]).Substring(0, 1), Theme.Label, Rectangle.Round(av), Color.White,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-            }
-            if (watchers.Count > 0) pillLeft -= 8 + watchers.Count * 14 + 8;
-            var tx = (int)glyph.Right + 9;
-            var tw = pillLeft - tx - 8;
-            string detail;
-            if (row.State == "outside") detail = row.Section == "not uploaded yet" ? "In the folder, not uploaded yet" : "Used from outside the project folder";
-            else if (row.State == "update") detail = "v" + row.F.Version + " ready \u00B7 you have v" + row.Have;
-            else detail = "v" + row.F.Version + "  \u00B7  " + (row.F.Author == me ? "you" : row.F.Author) + "  \u00B7  " + Theme.Ago(row.F.UpdatedAt);
-            if (row.Expandable) detail = row.Children + (row.Children == 1 ? " part" : " parts") + "  \u00B7  " + detail;
-            if (row.Parent != null) detail = "in " + row.Parent + "  \u00B7  " + detail;
-            if (row.IsOpen) detail = "\u25CF open  \u00B7  " + detail;
-            if (row.F != null && row.F.Notes > 0) detail += "  \u00B7  " + row.F.Notes + (row.F.Notes == 1 ? " note" : " notes");
-            var top = r.Y + (r.Height - 33) / 2;
-            TextRenderer.DrawText(g, row.Name, row.Depth == 0 ? Theme.Bold : Theme.Body, new Rectangle(tx, top, tw, 18),
-                row.State == "outside" ? Theme.Muted : Theme.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(g, detail, Theme.Small, new Rectangle(tx, top + 18, tw, 16),
-                row.State == "outside" ? Theme.Red : Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                if (row.State == "other") return Theme.Tag(g, row.F.LockedBy, right, cy, Theme.Red, true);
+                if (drafting) return Theme.Tag(g, "Draft", right, cy, Theme.Text, false);
+                if (row.State == "mine") return onRail ? Theme.Tag(g, "You", right, cy, Theme.Text, false) : Theme.Tag(g, "You", right, cy, Theme.Text, true);
+                if (row.State == "update") return Theme.UpdateMark(g, "v" + row.F.Version, right, cy);
+                if (row.State == "outside") return Theme.Tag(g, "Not synced", right, cy, Theme.Red, false);
+                return right;
+            };
 
-            if ((e.State & DrawItemState.Focus) != 0 && files.Focused && selected) Theme.Stroke(g, tile, 9, Color.FromArgb(150, 152, 160), 1.2f);
+            if (row.Expandable)
+            {
+                // an assembly is a shelf rail: black at the top level, dark grey inside another assembly
+                var rail = new Rectangle(x0, r.Y + 1, r.Right - x0, r.Height - 1);
+                using (var b = new SolidBrush(row.Depth == 0 ? Theme.Rail : Theme.SubRail)) g.FillRectangle(b, rail);
+                Theme.Chevron(g, new RectangleF(rail.X + 4, cy - 8, 16, 16), Color.White, row.Expanded);
+                var right = rail.Right - 8;
+                if (row.F != null)
+                {
+                    TextRenderer.DrawText(g, "v" + row.F.Version, Theme.Small, new Rectangle(right - 30, rail.Y, 30, rail.Height), Theme.RailText,
+                        TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.NoPadding);
+                    right -= 36;
+                }
+                right = marker(right, true) - 6;
+                var info = row.Children + (row.Children == 1 ? " part" : " parts") + (row.Locked > 0 ? " \u00B7 " + row.Locked + " locked" : "");
+                var iw = Math.Min(TextRenderer.MeasureText(g, info, Theme.Small, Size.Empty, TextFormatFlags.NoPadding).Width + 2, Math.Max(0, right - rail.X - 120));
+                TextRenderer.DrawText(g, info, Theme.Small, new Rectangle(right - iw, rail.Y, iw, rail.Height), Theme.RailText,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g, stem.Replace('_', ' ').ToUpperInvariant(), Theme.Bold, new Rectangle(rail.X + 24, rail.Y, right - iw - rail.X - 30, rail.Height), Color.White,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                if (selected) Theme.Stroke(g, rail, 0, Color.White, 2f);
+                return;
+            }
+
+            // a part (or drawing) is a white bin label: shelf number, picture, name, markers, version
+            var label = new Rectangle(x0, r.Y, r.Right - x0, r.Height);
+            using (var b = new SolidBrush(e.Index == hover && !selected ? Theme.Hover : Color.White)) g.FillRectangle(b, label);
+            using (var p = new Pen(Theme.Line)) g.DrawLine(p, label.X, label.Bottom - 1, label.Right, label.Bottom - 1);
+            using (var p = new Pen(Theme.Border)) { g.DrawLine(p, label.X, label.Y, label.X, label.Bottom); g.DrawLine(p, label.Right - 1, label.Y, label.Right - 1, label.Bottom); }
+            var bin = new Rectangle(label.X + 1, label.Y, 38, label.Height - 1);
+            using (var b = new SolidBrush(Theme.Subtle)) g.FillRectangle(b, bin);
+            using (var p = new Pen(Theme.Line)) g.DrawLine(p, bin.Right, bin.Y, bin.Right, bin.Bottom);
+            TextRenderer.DrawText(g, row.Bin ?? "", Theme.Label, bin, Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+
+            var thumb = row.Rel != null && last != null ? thumbs.Get(last.FullPath(row.Rel)) : null;
+            var pic = new RectangleF(bin.Right + 6, cy - 9, 18, 18);
+            Theme.FilePicture(g, pic, thumb, ext, row.State == "outside");
+
+            var edge = label.Right - 8;
+            if (row.F != null)
+            {
+                TextRenderer.DrawText(g, "v" + row.F.Version, Theme.Small, new Rectangle(edge - 30, label.Y, 30, label.Height), Theme.Muted,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.NoPadding);
+                edge -= 36;
+            }
+            edge = marker(edge, false) - 6;
+
+            var tx = (int)pic.Right + 7;
+            var name = stem + (ext == ".slddrw" ? " (drawing)" : "");
+            var nameFont = row.IsOpen ? Theme.Bold : Theme.Body;
+            var nw = Math.Min(TextRenderer.MeasureText(g, name, nameFont, Size.Empty, TextFormatFlags.NoPadding).Width + 2, edge - tx);
+            TextRenderer.DrawText(g, name, nameFont, new Rectangle(tx, label.Y, nw, label.Height), row.State == "outside" ? Theme.Faint : Theme.Text,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            // quiet extras after the name: where it lives (search), notes, who else has it open
+            var ax = tx + nw + 8;
+            Action<string, Action<float, float>> extra = (text, icon) =>
+            {
+                var w = TextRenderer.MeasureText(g, text, Theme.Small, Size.Empty, TextFormatFlags.NoPadding).Width + (icon != null ? 16 : 0);
+                if (ax + w > edge) return;
+                if (icon != null) icon(ax, cy - 5);
+                TextRenderer.DrawText(g, text, Theme.Small, new Rectangle(ax + (icon != null ? 16 : 0), label.Y, w, label.Height), Theme.Muted,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                ax += w + 8;
+            };
+            if (row.Parent != null) extra("in " + Path.GetFileNameWithoutExtension(row.Parent), null);
+            if (row.F != null && row.F.Notes > 0) extra(row.F.Notes.ToString(), (x, y) => Theme.Note(g, x, y, Theme.Muted));
+            var watchers = row.F == null ? new List<string>() : row.F.OpenBy.Where(n => n != me && n != row.F.LockedBy).ToList();
+            if (watchers.Count > 0) extra(watchers[0] + (watchers.Count > 1 ? " +" + (watchers.Count - 1) : ""), (x, y) => Theme.Eye(g, x, y + 1, Theme.Muted));
+
+            if (selected) Theme.Stroke(g, label, 0, Theme.Text, 2f);
         }
+
+        static int Indent(FileRow r) { return Math.Max(0, r.Depth - 1) * 10; }
 
         void DrawActivity(object sender, DrawItemEventArgs e)
         {
@@ -594,9 +643,72 @@ namespace SolidSync
             if (s != null && addin != null) act(s);
         }
 
+        // The red lockout board (who holds what) and your bench (files you're editing or drafting).
+        void UpdateBoardAndBench(SyncEngine e)
+        {
+            var all = e.Files();
+            var locked = all.Where(f => f.LockedBy != null).ToList();
+            board.Count = locked.Count;
+            board.Holders = locked.GroupBy(f => f.LockedBy).OrderByDescending(gr => gr.Count())
+                .Select(gr => new KeyValuePair<string, int>(gr.Key == me ? "You" : gr.Key, gr.Count())).ToList();
+            board.Visible = locked.Count > 0;
+            board.Invalidate();
+            bench.Items = all.Where(f => f.LockedBy == me).Select(f =>
+            {
+                var draft = e.IsDraft(f.Path);
+                var others = f.OpenBy.Where(n => n != me).ToList();
+                return new Bench.Item
+                {
+                    Rel = f.Path, Name = Path.GetFileNameWithoutExtension(f.Path), Ext = Path.GetExtension(f.Path).ToLowerInvariant(), Draft = draft,
+                    Detail = draft ? "Draft · only you see these saves" : "Editing · v" + f.Version + " saved " + Theme.Ago(f.UpdatedAt)
+                        + (others.Count > 0 ? " · " + others[0] + " is viewing" : ""),
+                    Thumb = thumbs.Get(e.FullPath(f.Path)),
+                };
+            }).OrderBy(i => i.Draft ? 1 : 0).ToList();
+            benchWrap.Visible = bench.Items.Count > 0;
+            bench.Invalidate();
+            var y = 0;
+            var w = Math.Max(1, ClientSize.Width); // topStack may still be hidden, so size from the panel itself
+            topStack.Width = w;                     // parent first, so the anchored children don't stretch twice
+            if (locked.Count > 0) { board.SetBounds(0, 0, w, 30); y = 30; }
+            if (bench.Items.Count > 0) { benchWrap.SetBounds(0, y, w, bench.WantedHeight + 10); y += bench.WantedHeight + 10; }
+            topStack.Height = y;
+            topStack.Visible = y > 0;
+        }
+
+        void UpdateCard(FileRow row)
+        {
+            if (row == null || row.Kind != "file") { card.FileName = ""; card.Invalidate(); return; }
+            card.FileName = row.Name;
+            card.Ext = Path.GetExtension(row.Name).ToLowerInvariant();
+            card.Thumb = row.Rel != null && last != null ? thumbs.Get(last.FullPath(row.Rel)) : null;
+            card.Teammate = row.State == "other";
+            string parent;
+            parentOf.TryGetValue(row.Rel ?? "", out parent);
+            if (row.F == null)
+            {
+                card.Line1 = row.Section == "not uploaded yet" ? "In the folder, not uploaded yet" : "Not synced: used from outside the project folder";
+                card.Line2 = row.Section ?? "";
+            }
+            else
+            {
+                card.Line1 = row.State == "other" ? row.F.LockedBy + " is editing this"
+                    : row.State == "mine" ? (last != null && last.IsDraft(row.Rel) ? "Draft · only you see your saves" : "You are editing this")
+                    : row.State == "update" ? "v" + row.F.Version + " ready · you have v" + row.Have
+                    : "Read-only until you lock it";
+                var watchers = row.F.OpenBy.Where(n => n != me && n != row.F.LockedBy).ToList();
+                card.Line2 = "v" + row.F.Version + " by " + (row.F.Author == me ? "you" : row.F.Author) + " " + Theme.Ago(row.F.UpdatedAt)
+                    + (parent != null ? " · in " + Path.GetFileNameWithoutExtension(parent) : "")
+                    + (watchers.Count > 0 ? " · " + string.Join(", ", watchers) + " viewing" : "")
+                    + (row.F.Notes > 0 ? " · " + row.F.Notes + (row.F.Notes == 1 ? " note" : " notes") : "");
+            }
+            card.Invalidate();
+        }
+
         void UpdateButtons()
         {
             var row = files.SelectedItem as FileRow;
+            UpdateCard(row);
             var real = row != null && row.Kind == "file" && row.F != null;
             hideBtn.Text = tabs.Selected == 2 ? "Unhide" : "Hide";
             hideBtn.Enabled = row != null && row.Kind == "file" && row.Rel != null;
@@ -642,6 +754,7 @@ namespace SolidSync
             last = null;
             header.Project = "";
             header.Online = new List<string>();
+            topStack.Visible = false;
             SetStatus(Theme.Red, "Not set up: " + problem);
             files.Items.Clear();
             tabs.Counts[0] = tabs.Counts[1] = tabs.Counts[2] = 0;
@@ -657,8 +770,10 @@ namespace SolidSync
         {
             last = e;
             me = e.Cfg.UserName;
-            header.Project = "Project: " + e.Cfg.ProjectId;
-            header.Online = e.Online();
+            header.Project = e.Cfg.ProjectId;
+            header.Me = me;
+            header.Online = e.Online().OrderBy(n => n == me ? 0 : 1).ToList();
+            UpdateBoardAndBench(e);
             var both = BuildRows(e);
             tabs.Counts[0] = both[0].Count(r => r.Kind == "file" && r.Depth == 0);
             tabs.Counts[1] = both[1].Count;
@@ -799,12 +914,13 @@ namespace SolidSync
         {
             var gap = Controls.Find("stripGap", true);
             var f = activeRel == null ? null : e.Files().FirstOrDefault(x => string.Equals(x.Path, activeRel, StringComparison.OrdinalIgnoreCase));
-            var show = activeRel != null;
+            var show = activeRel != null && !(f != null && f.LockedBy == me); // your own files are already on your bench
             strip.Visible = show;
             foreach (var g in gap) g.Visible = show;
             if (!show) return;
             strip.Ext = Path.GetExtension(activeRel).ToLowerInvariant();
             strip.FileName = Path.GetFileName(activeRel);
+            strip.Thumb = thumbs.Get(e.FullPath(activeRel));
             strip.Who = null;
             strip.Action.Visible = true;
             var others = f == null ? new List<string>() : f.OpenBy.Where(n => n != me && n != f.LockedBy).ToList();

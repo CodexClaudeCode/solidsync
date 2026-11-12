@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SolidSync panel directions</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #d9dadd; }
+  .panel { width: 360px; height: 940px; overflow: hidden; display: flex; flex-direction: column; position: relative; }
+  svg { display: block; flex: none; }
+  .ell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  /* ===================== 1. SHOP TAGS ===================== */
+  .T { --steel: #dfe0e3; --ink: #121214; --rail: #18181b; --label: #ffffff; --line: #b9bbc1; --muted: #5b5d64; --red: #a3191a;
+       background: var(--steel); color: var(--ink); font: 13px/1.3 Bahnschrift, "Segoe UI", sans-serif; }
+  .T .top { background: var(--rail); color: #fff; padding: 10px 12px 9px; display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; }
+  .T .top h1 { font: 600 17px Bahnschrift; letter-spacing: .01em; }
+  .T .top .sub { color: #a9abb2; font-size: 12px; }
+  .T .who { grid-row: 1 / span 2; grid-column: 2; display: flex; align-items: center; gap: 4px; }
+  .T .who span { width: 24px; height: 24px; border: 1.5px solid #4a4b52; display: grid; place-items: center; font: 600 11px Bahnschrift; color: #e9e9ec; }
+  .T .who span.me { border-color: #fff; color: #fff; }
+  .T .board { background: var(--red); color: #fff; display: flex; align-items: center; gap: 10px; padding: 7px 12px; font-size: 12.5px; }
+  .T .board b { font: 600 13px Bahnschrift; letter-spacing: .04em; text-transform: uppercase; }
+  .T .board .holders { margin-left: auto; display: flex; gap: 12px; opacity: .92; }
+  .T .mine { padding: 10px 10px 8px; display: grid; gap: 6px; border-bottom: 1px solid var(--line); }
+  .T .shelfname { font: 600 11px Bahnschrift; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); display: flex; justify-content: space-between; }
+  .T .mrow { display: grid; grid-template-columns: 34px 1fr auto; align-items: center; gap: 9px; background: var(--label); border: 1px solid var(--ink); padding: 5px 6px 5px 5px; }
+  .T .mrow .pic { width: 34px; height: 34px; border: 1px solid var(--line); background: #f4f4f6; display: grid; place-items: center; }
+  .T .mrow b { font: 600 13.5px Bahnschrift; } .T .mrow small { display: block; color: var(--muted); font-size: 11.5px; }
+  .T .btn { height: 28px; padding: 0 11px; border: 1px solid var(--ink); background: #fff; font: 600 12px Bahnschrift; display: inline-flex; align-items: center; gap: 6px; }
+  .T .btn.solid { background: var(--ink); color: #fff; }
+  .T .find { display: flex; gap: 6px; padding: 9px 10px 0; }
+  .T .search { flex: 1; height: 32px; background: #fff; border: 1px solid var(--ink); display: flex; align-items: center; gap: 8px; padding: 0 9px; color: var(--muted); }
+  .T .search kbd { margin-left: auto; font: 11px Bahnschrift; color: var(--muted); }
+  .T .seg { display: flex; margin: 7px 10px 8px; border: 1px solid var(--ink); background: #fff; }
+  .T .seg span { flex: 1; text-align: center; padding: 4px 0; font: 600 11.5px Bahnschrift; border-right: 1px solid var(--ink); }
+  .T .seg span:last-child { border: 0; } .T .seg .on { background: var(--ink); color: #fff; } .T .seg i { font-style: normal; font-weight: 400; color: var(--muted); }
+  .T .seg .on i { color: #b9bbc1; }
+  .T .rack { flex: 1; overflow: hidden; padding: 0 10px; }
+  .T .rail { background: var(--rail); color: #fff; height: 26px; display: flex; align-items: center; gap: 7px; padding: 0 8px; margin-top: 6px; font: 600 12px Bahnschrift; letter-spacing: .06em; text-transform: uppercase; }
+  .T .rail .n { margin-left: auto; color: #a9abb2; font-weight: 400; letter-spacing: 0; text-transform: none; }
+  .T .rail.sub { background: #3b3c42; margin: 0; height: 24px; }
+  .T .lab { height: 27px; background: var(--label); border-left: 1px solid var(--line); border-right: 1px solid var(--line); border-bottom: 1px solid #e3e4e7;
+            display: grid; grid-template-columns: 38px 1fr auto 30px; align-items: center; gap: 7px; padding-right: 6px; position: relative; }
+  .T .lab .bin { height: 100%; display: grid; place-items: center; background: #f2f2f4; border-right: 1px solid #e3e4e7; font: 600 11px Bahnschrift; color: var(--muted); }
+  .T .lab .ver { text-align: right; color: var(--muted); font-size: 11.5px; }
+  .T .lab.sel { outline: 2px solid var(--ink); outline-offset: -1px; z-index: 1; }
+  .T .lab .open { color: var(--muted); font-size: 11.5px; margin-left: 6px; }
+  .T .tagr { height: 19px; display: flex; align-items: center; }
+  .T .more { height: 24px; display: flex; align-items: center; padding-left: 45px; color: var(--muted); font-size: 12px; background: #f6f6f8; border: 1px solid var(--line); border-top: 0; }
+  .T .foot { border-top: 1px solid var(--ink); background: #fff; padding: 9px 10px; display: grid; gap: 8px; }
+  .T .foot .info { display: grid; grid-template-columns: 52px 1fr; gap: 10px; align-items: center; }
+  .T .foot .pic { width: 52px; height: 52px; border: 1px solid var(--line); background: #f4f4f6; display: grid; place-items: center; }
+  .T .foot b { font: 600 15px Bahnschrift; } .T .foot small { display: block; color: var(--muted); font-size: 12px; }
+  .T .acts { display: grid; grid-template-columns: 1.3fr 1fr 1fr 1fr; gap: 5px; } .T .acts .btn { justify-content: center; padding: 0; }
+  .T .feed { padding: 7px 10px 9px; background: var(--steel); border-top: 1px solid var(--line); font-size: 12px; display: grid; gap: 3px; color: #2c2d31; }
+  .T .feed span { color: var(--muted); display: inline-block; width: 38px; }
+
+  /* ===================== 2. PARTS INDEX ===================== */
+  .L { --paper: #ffffff; --ink: #161514; --muted: #605e5a; --rule: #d8d6d2; --red: #a3191a;
+       background: var(--paper); color: var(--ink); font: 13px/1.35 "Segoe UI", sans-serif; }
+  .L .mast { padding: 12px 14px 10px; border-bottom: 2px solid var(--ink); display: flex; align-items: baseline; gap: 10px; }
+  .L .mast h1 { font: 700 19px "Sitka Heading", "Sitka Text", Georgia, serif; letter-spacing: -.01em; }
+  .L .mast .p { color: var(--muted); font: italic 13.5px "Sitka Text", Georgia, serif; }
+  .L .mast .live { margin-left: auto; font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 5px; }
+  .L .mast .live i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink); }
+  .L .yours { padding: 8px 14px 9px; border-bottom: 1px solid var(--rule); display: grid; gap: 4px; }
+  .L .yours h2 { font: 600 12px "Segoe UI"; color: var(--muted); }
+  .L .yr { display: flex; align-items: baseline; gap: 8px; font-size: 13px; }
+  .L .yr b { font: 700 14px "Sitka Text", Georgia, serif; } .L .yr .st { color: var(--muted); font-size: 12px; }
+  .L .yr .act { margin-left: auto; font: 600 12px "Segoe UI"; color: var(--ink); border-bottom: 1.5px solid var(--ink); }
+  .L .tools { padding: 9px 14px 0; display: grid; gap: 7px; }
+  .L .search { height: 32px; border: 1px solid var(--ink); display: flex; align-items: center; gap: 8px; padding: 0 9px; color: var(--muted); }
+  .L .filters { display: flex; gap: 14px; font-size: 12.5px; color: var(--muted); border-bottom: 1px solid var(--rule); }
+  .L .filters span { padding-bottom: 6px; } .L .filters .on { color: var(--ink); font-weight: 600; border-bottom: 2px solid var(--ink); margin-bottom: -1px; }
+  .L .guide { display: flex; justify-content: space-between; align-items: baseline; padding: 7px 14px 4px; font: italic 12.5px "Sitka Text", Georgia, serif; color: var(--muted); }
+  .L .guide b { font-style: normal; font-weight: 700; color: var(--ink); }
+  .L .body { flex: 1; display: grid; grid-template-columns: 1fr 22px; min-height: 0; }
+  .L .col { overflow: hidden; padding: 0 6px 0 14px; }
+  .L .thumb { border-left: 1px solid var(--rule); display: grid; grid-auto-rows: 1fr; text-align: center; font: 600 10.5px "Segoe UI"; color: #9b9994; padding: 4px 0; }
+  .L .thumb span { display: grid; place-items: center; } .L .thumb .here { color: #fff !important; background: var(--ink); }
+  .L .head { margin-top: 9px; padding-bottom: 3px; border-bottom: 1px solid var(--ink); display: flex; align-items: baseline; gap: 8px; }
+  .L .head b { font: 700 15px "Sitka Heading", "Sitka Text", Georgia, serif; }
+  .L .head .m { font: italic 12px "Sitka Text", Georgia, serif; color: var(--muted); }
+  .L .head .r { margin-left: auto; font-size: 11.5px; color: var(--muted); }
+  .L .e { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 8px; padding: 3px 0 3px 12px; border-bottom: 1px solid #f0efec; }
+  .L .e .w { font: 600 13px "Segoe UI"; } .L .e .w em { font: italic 12px "Sitka Text", Georgia, serif; color: var(--muted); font-weight: 400; margin-left: 6px; }
+  .L .e .s { font-size: 11.5px; color: var(--muted); display: flex; align-items: center; gap: 4px; }
+  .L .e .s.red { color: var(--red); font-weight: 600; } .L .e .s.ink { color: var(--ink); font-weight: 600; }
+  .L .e.sel { background: #f3f2ef; box-shadow: -14px 0 0 #f3f2ef, 6px 0 0 #f3f2ef; }
+  .L .e.sel .w { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+  .L .sub { padding-left: 12px; } .L .sub .head b { font-size: 14px; }
+  .L .plate { margin: 0 14px 10px; border: 1px solid var(--ink); padding: 8px; display: grid; grid-template-columns: 74px 1fr; gap: 10px; }
+  .L .plate .fig { border: 1px solid var(--rule); height: 74px; display: grid; place-items: center; }
+  .L .plate b { font: 700 15px "Sitka Text", Georgia, serif; } .L .plate .def { font-size: 12px; color: var(--muted); margin-top: 1px; }
+  .L .plate .def em { font-family: "Sitka Text", Georgia, serif; color: var(--ink); }
+  .L .plate .links { display: flex; gap: 12px; margin-top: 6px; font: 600 12px "Segoe UI"; align-items: center; }
+  .L .plate .links span { border-bottom: 1.5px solid var(--ink); } .L .plate .links .solid { background: var(--ink); color: #fff; border: 0; padding: 2px 8px; }
+  .L .news { border-top: 2px solid var(--ink); padding: 7px 14px 9px; font-size: 12px; display: grid; gap: 2px; }
+  .L .news h2 { font: 600 12px "Segoe UI"; color: var(--muted); margin-bottom: 2px; }
+  .L .news span { color: var(--muted); display: inline-block; width: 38px; }
+
+  /* ===================== 3. TIMETABLE ===================== */
+  .R { --bed: #0d0d0f; --ivory: #f2f1ec; --line: #34353b; --dim: #9a9ca3; --red: #c8302a;
+       background: var(--bed); color: var(--ivory); font: 13px/1.3 Bahnschrift, "Segoe UI", sans-serif; }
+  .R .bar { display: grid; grid-template-columns: 1fr auto; padding: 11px 12px 10px; border-bottom: 1px solid var(--line); }
+  .R .bar b { font-weight: 600; text-transform: uppercase; letter-spacing: .06em; } .R .bar .s { color: var(--dim); }
+  .R .bar .clock { text-align: right; color: var(--dim); } .R .bar .clock b { color: var(--ivory); letter-spacing: 0; }
+  .R .now { margin: 10px 12px 0; background: var(--ivory); color: var(--bed); display: grid; grid-template-columns: 1fr auto; padding: 8px 10px; gap: 2px 8px; }
+  .R .now .k { font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+  .R .now .act { grid-row: 1 / span 2; grid-column: 2; align-self: center; border: 1.5px solid var(--bed); padding: 5px 10px; font-weight: 600; }
+  .R .queue { margin: 6px 12px 0; display: grid; grid-template-columns: 1fr auto; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 6px 0; gap: 3px 8px; color: var(--dim); }
+  .R .queue b { color: var(--ivory); font-weight: 600; } .R .queue .go { grid-row: 1 / span 2; grid-column: 2; align-self: center; background: var(--ivory); color: var(--bed); padding: 5px 10px; font-weight: 600; }
+  .R .ctl { padding: 10px 12px 0; display: grid; gap: 7px; }
+  .R .search { height: 30px; border: 1px solid #4a4b52; display: flex; align-items: center; gap: 8px; padding: 0 9px; color: var(--dim); }
+  .R .tabs { display: flex; border-bottom: 1px solid var(--line); }
+  .R .tabs span { padding: 4px 9px 6px; color: var(--dim); text-transform: uppercase; letter-spacing: .05em; }
+  .R .tabs .on { color: var(--ivory); font-weight: 600; box-shadow: inset 0 -2px 0 var(--ivory); }
+  .R .colhead { display: grid; grid-template-columns: 1fr 34px 42px 18px 18px 18px; gap: 4px; padding: 7px 12px 4px; color: var(--dim); text-transform: uppercase; letter-spacing: .05em; }
+  .R .colhead span:not(:first-child) { text-align: center; }
+  .R .sheet { flex: 1; overflow: hidden; padding: 0 12px; }
+  .R .rake { margin: 6px 0 2px; height: 22px; position: relative; display: flex; align-items: center; padding-left: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--bed); z-index: 0; }
+  .R .rake::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 74%; background: var(--ivory); transform: skewX(-11deg); transform-origin: bottom left; z-index: -1; }
+  .R .rake .c { margin-left: auto; color: var(--dim); font-weight: 400; letter-spacing: 0; text-transform: none; }
+  .R .rake.lo::before { background: #55565d; width: 62%; } .R .rake.lo { color: var(--ivory); }
+  .R .tr { display: grid; grid-template-columns: 1fr 34px 42px 18px 18px 18px; gap: 4px; align-items: center; height: 24px; border-bottom: 1px solid #1e1f23; }
+  .R .tr .v, .R .tr .by { text-align: center; color: var(--dim); } .R .tr .by { text-transform: uppercase; }
+  .R .tr .cell { display: grid; place-items: center; }
+  .R .tr.sel { background: var(--ivory); color: var(--bed); margin: 0 -6px; padding: 0 6px; }
+  .R .tr.sel .v, .R .tr.sel .by { color: #4a4b52; }
+  .R .tr.indent .nm { padding-left: 10px; }
+  .R .key { display: flex; gap: 12px; padding: 7px 12px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; align-items: center; }
+  .R .key span { display: flex; gap: 5px; align-items: center; }
+  .R .sel-act { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); }
+  .R .sel-act span { text-align: center; padding: 9px 0; border-right: 1px solid var(--line); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
+  .R .sel-act span:last-child { border: 0; } .R .sel-act .pri { background: var(--ivory); color: var(--bed); }
+  .R .log { padding: 8px 12px 10px; border-top: 1px solid var(--line); display: grid; gap: 3px; color: #c7c8cd; }
+  .R .log span { color: var(--dim); display: inline-block; width: 40px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+// Example data (synthetic): a 248-file robot drivetrain shared by four students.
+const PIC = {
+  gear: (c, s = 26) => `<svg width="${s}" height="${s}" viewBox="0 0 32 32" fill="none" stroke="${c}" stroke-width="1.4"><path d="M16 4l2 3 3.5-1 .6 3.5 3.4 1.2-1.3 3.3 2.3 2.7-2.9 2 .5 3.6-3.6.2-1.4 3.3-3.1-1.8L13 25.9l-1.4-3.3-3.6-.2.5-3.6-2.9-2 2.3-2.7-1.3-3.3 3.4-1.2.6-3.5L14 7z"/><circle cx="16" cy="16" r="4"/></svg>`,
+  shaft: (c, s = 26) => `<svg width="${s}" height="${s}" viewBox="0 0 32 32" fill="none" stroke="${c}" stroke-width="1.4"><path d="M4 13h24v6H4z"/><path d="M9 13v6M23 13v6M28 15h-3"/><ellipse cx="4" cy="16" rx="1.4" ry="3"/></svg>`,
+  bearing: (c, s = 26) => `<svg width="${s}" height="${s}" viewBox="0 0 32 32" fill="none" stroke="${c}" stroke-width="1.4"><circle cx="16" cy="16" r="11"/><circle cx="16" cy="16" r="5"/><circle cx="16" cy="8" r="2"/><circle cx="23" cy="13" r="2"/><circle cx="21" cy="22" r="2"/><circle cx="11" cy="22" r="2"/><circle cx="9" cy="13" r="2"/></svg>`,
+  housing: (c, s = 26) => `<svg width="${s}" height="${s}" viewBox="0 0 32 32" fill="none" stroke="${c}" stroke-width="1.4"><path d="M5 9h22v16H5z"/><path d="M5 9l4-4h14l4 4"/><circle cx="16" cy="17" r="4.5"/><circle cx="9" cy="21" r="1"/><circle cx="23" cy="21" r="1"/></svg>`,
+  seal: (c, s = 26) => `<svg width="${s}" height="${s}" viewBox="0 0 32 32" fill="none" stroke="${c}" stroke-width="1.4"><circle cx="16" cy="16" r="11"/><circle cx="16" cy="16" r="7"/><path d="M16 5v4M16 23v4"/></svg>`,
+};
+const I = {
+  search: (c) => `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="${c}" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></svg>`,
+  down: (c) => `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="${c}" stroke-width="1.6"><path d="M5 1v7M2 5l3 3 3-3"/></svg>`,
+  chev: (c, open) => `<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="${c}" stroke-width="1.6"><path d="${open ? 'M2 3.5l3 3 3-3' : 'M3.5 2l3 3-3 3'}"/></svg>`,
+  lock: (c) => `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="${c}" stroke-width="1.8"><rect x="3" y="7" width="10" height="7"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>`,
+  note: (c) => `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="${c}" stroke-width="1.6"><path d="M2 3h12v8H7l-3 3v-3H2z"/></svg>`,
+  eye: (c) => `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="${c}" stroke-width="1.5"><path d="M1 8s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5z"/><circle cx="8" cy="8" r="2"/></svg>`,
+};
+// lockout tag: a red tag with a punched hole and the holder's name (Shop Tags' signature move)
+const TAG = (name, fill = '#a3191a') => { const w = 30 + name.length * 7; return `<svg width="${w}" height="19" viewBox="0 0 ${w} 19"><path d="M7 0H${w}V19H7L0 9.5z" fill="${fill}"/><circle cx="7" cy="9.5" r="2.3" fill="#fff"/><text x="14" y="13.5" fill="#fff" font-family="Bahnschrift" font-weight="600" font-size="11.5" letter-spacing=".6">${name.toUpperCase()}</text></svg>`; };
+const TAGO = (name) => { const w = 30 + name.length * 7; return `<svg width="${w}" height="19" viewBox="0 0 ${w} 19"><path d="M7.5 .75H${w - .75}V18.25H7.5L.9 9.5z" fill="#fff" stroke="#121214" stroke-width="1.5"/><circle cx="7" cy="9.5" r="2.3" fill="#121214"/><text x="14" y="13.5" fill="#121214" font-family="Bahnschrift" font-weight="600" font-size="11.5" letter-spacing=".6">${name.toUpperCase()}</text></svg>`; };
+
+const gearbox = [
+  { n: 'Input_Shaft', p: 'shaft', v: 7, st: 'other', who: 'Bob' },
+  { n: 'Gear_32T', p: 'gear', v: 12, st: 'you', sel: true, open: 'Mia' },
+  { n: 'Gear_48T', p: 'gear', v: 9, st: 'upd' },
+  { n: 'Housing_Left', p: 'housing', v: 15, st: 'draft', notes: 2 },
+  { n: 'Housing_Right', p: 'housing', v: 14, open: 'Mia' },
+  { n: 'Bearing_6204', p: 'bearing', v: 2 },
+  { n: 'Bearing_6205', p: 'bearing', v: 2 },
+  { n: 'Oil_Seal_35', p: 'seal', v: 4 },
+  { n: 'Spacer_10mm', p: 'seal', v: 3 },
+];
+const rest = [
+  { n: 'Chassis', count: 118, upd: 6, locked: 2 },
+  { n: 'Wheel_Module_FL', count: 19, locked: 1 },
+  { n: 'Electronics_Tray', count: 31, locked: 3 },
+  { n: 'Wheel_Module_FR', count: 19, locked: 0 },
+  { n: 'Intake', count: 14, locked: 0, upd: 3 },
+];
+
+// ---------- 1. SHOP TAGS
+function T() {
+  const right = (r) => r.st === 'other' ? TAG(r.who) : r.st === 'you' ? TAG('You', '#121214') : r.st === 'draft' ? TAGO('Draft')
+    : r.st === 'upd' ? `<span class="btn" style="height:19px;padding:0 6px;font-size:11px;gap:4px">${I.down('#121214')} v${r.v}</span>` : '';
+  const lab = (r, i) => `<div class="lab ${r.sel ? 'sel' : ''}"><span class="bin num">G-${String(i + 1).padStart(2, '0')}</span>
+    <span class="ell" style="display:flex;align-items:center;gap:6px">${PIC[r.p]('#5b5d64', 17)}<span class="ell">${r.n}</span>${r.notes ? `<span class="open" style="display:flex;gap:3px;align-items:center">${I.note('#5b5d64')}${r.notes}</span>` : ''}${r.open && !r.sel ? `<span class="open" style="display:flex;gap:3px;align-items:center">${I.eye('#5b5d64')}${r.open}</span>` : ''}</span>
+    <span class="tagr">${right(r)}</span><span class="ver num">v${r.v}</span></div>`;
+  return `<div class="panel T">
+    <div class="top"><h1>Drivetrain</h1><div class="sub">Robot 2027 · 248 files · live, synced 10:42</div>
+      <div class="who"><span class="me">YO</span><span>BO</span><span>MI</span><span>SA</span></div></div>
+    <div class="board"><b>7 locked</b><span class="holders"><span>Bob 3</span><span>Sam 2</span><span>Mia 1</span><span>You 1</span></span></div>
+    <div class="mine">
+      <div class="shelfname"><span>Your bench</span><span>2 files</span></div>
+      <div class="mrow"><span class="pic">${PIC.gear('#121214')}</span><div class="ell"><b>Gear_32T</b><small>Editing · saved 2 min ago · Mia is viewing</small></div><span class="btn">Release</span></div>
+      <div class="mrow"><span class="pic">${PIC.housing('#121214')}</span><div class="ell"><b>Housing_Left</b><small>Draft · only you see these saves</small></div><span class="btn solid">Publish</span></div>
+    </div>
+    <div class="find"><div class="search">${I.search('#5b5d64')}Find a part in 248 files<kbd>Ctrl+F</kbd></div><span class="btn" style="height:32px">${I.down('#121214')} Get 12</span></div>
+    <div class="seg"><span class="on">All <i>248</i></span><span>Locked <i>7</i></span><span>Updates <i>12</i></span><span>Open <i>4</i></span></div>
+    <div class="rack">
+      <div class="rail">${I.chev('#fff', 1)} Drivetrain <span class="n">248 files</span></div>
+      <div class="rail sub">${I.chev('#fff', 1)} Gearbox <span class="n">42 · 1 locked · 1 update</span></div>
+      ${gearbox.map(lab).join('')}
+      <div class="more">33 more in Gearbox</div>
+      ${rest.map((r) => `<div class="rail sub" style="margin-top:4px">${I.chev('#fff', 0)} ${r.n.replace(/_/g, ' ')} <span class="n">${r.count}${r.locked ? " · " + r.locked + " locked" : ""}${r.upd ? ' · ' + r.upd + ' updates' : ''}</span></div>`).join('')}
+    </div>
+    <div class="foot">
+      <div class="info"><span class="pic">${PIC.gear('#121214', 34)}</span><div class="ell"><b>Gear_32T.SLDPRT</b><small>v12 · you are editing · in Gearbox, Drivetrain</small><small>Last change: Cut-Extrude2 D1 6 → 8 mm</small></div></div>
+      <div class="acts"><span class="btn solid">Release</span><span class="btn">History</span><span class="btn">Notes</span><span class="btn">More</span></div>
+    </div>
+    <div class="feed"><div><span class="num">10:41</span>Bob saved Input_Shaft v7</div><div><span class="num">10:30</span>Sam left you a note on Housing_Left</div></div>
+  </div>`;
+}
+
+// ---------- 2. PARTS INDEX
+function L() {
+  const st = (r) => r.st === 'other' ? `<span class="s red">${I.lock('#a3191a')} Bob</span>` : r.st === 'you' ? '<span class="s ink">editing</span>'
+    : r.st === 'upd' ? `<span class="s">${I.down('#605e5a')} v${r.v} ready</span>` : r.st === 'draft' ? '<span class="s ink">draft</span>' : `<span class="s num">v${r.v}</span>`;
+  const sub = (r) => r.notes ? `<em>${r.notes} notes</em>` : r.open && !r.sel ? `<em>Mia viewing</em>` : '';
+  const letters = 'ABCDEFGHIJKLMNOPRSTUVW'.split('');
+  const has = 'BCEGHIOSW';
+  return `<div class="panel L">
+    <div class="mast"><h1>Drivetrain</h1><span class="p">248 files</span><span class="live"><i></i>Live · 4 online</span></div>
+    <div class="yours"><h2>Your work</h2>
+      <div class="yr"><b>Gear_32T</b><span class="st">editing, saved 2 min ago</span><span class="act">Release</span></div>
+      <div class="yr"><b>Housing_Left</b><span class="st">draft, private</span><span class="act">Publish</span></div>
+      <div class="yr"><b style="font-family:'Segoe UI';font-weight:600;font-size:13px">12 updates</b><span class="st">from Bob, Mia and Sam</span><span class="act">Get all</span></div>
+    </div>
+    <div class="tools"><div class="search">${I.search('#605e5a')}Find a part</div>
+      <div class="filters"><span class="on">All 248</span><span>Locked 7</span><span>Updates 12</span><span>Open 4</span><span>Notes 3</span></div></div>
+    <div class="guide"><span><b>Input_Shaft</b> to <b>Spacer_10mm</b></span><span>Gearbox · 1 of 4</span></div>
+    <div class="body"><div class="col">
+      <div class="head"><b>Drivetrain</b><span class="m">assembly</span><span class="r num">v31 · 248</span></div>
+      <div class="sub">
+        <div class="head"><b>Gearbox</b><span class="m">sub-assembly, 42 parts</span><span class="r" style="color:#a3191a">1 locked</span></div>
+        ${gearbox.map((r) => `<div class="e ${r.sel ? 'sel' : ''}"><span class="w ell">${r.n}${sub(r)}</span>${st(r)}</div>`).join('')}
+        <div class="e"><span class="w" style="font-weight:400;color:#605e5a">and 33 more in Gearbox</span><span></span></div>
+        ${rest.map((r) => `<div class="head"><b>${r.n.replace(/_/g, ' ')}</b><span class="m">${r.count} parts</span><span class="r" style="color:#a3191a">${r.locked ? r.locked + " locked" : ""}</span></div>`).join('')}
+      </div>
+    </div>
+    <div class="thumb">${letters.map((l) => `<span class="${l === 'G' ? 'here' : ''}" style="${has.includes(l) ? 'color:#161514' : ''}">${l}</span>`).join('')}</div></div>
+    <div class="plate"><span class="fig">${PIC.gear('#161514', 56)}</span><div style="min-width:0"><b>Gear_32T</b><div class="def"><em>part,</em> v12 · in Gearbox · you are editing. Last change: Cut-Extrude2 D1 6 → 8 mm.</div>
+      <div class="links"><span class="solid">Release</span><span>History</span><span>Notes</span><span>More</span></div></div></div>
+    <div class="news"><h2>Team</h2><div><span class="num">10:41</span>Bob saved Input_Shaft v7</div><div><span class="num">10:30</span>Sam left you a note on Housing_Left</div></div>
+  </div>`;
+}
+
+// ---------- 3. TIMETABLE
+function R() {
+  const sq = (on, red) => `<svg width="11" height="11" viewBox="0 0 11 11">${on ? `<rect x="1" y="1" width="9" height="9" fill="${red ? '#c8302a' : 'currentColor'}"/>` : '<rect x="1.5" y="1.5" width="8" height="8" fill="none" stroke="#4a4b52"/>'}</svg>`;
+  const tr = (r) => `<div class="tr indent ${r.sel ? 'sel' : ''}"><span class="nm ell">${r.sel ? '<b>' + r.n + '</b>' : r.n}</span><span class="v num">${r.v}</span>
+    <span class="by">${r.st === 'other' ? r.who : r.st === 'you' ? 'YOU' : r.st === 'draft' ? 'DRAFT' : ''}</span>
+    <span class="cell">${sq(r.st === 'other' || r.st === 'you', r.st === 'other')}</span><span class="cell">${sq(r.st === 'upd')}</span><span class="cell">${sq(!!r.notes)}</span></div>`;
+  return `<div class="panel R">
+    <div class="bar"><div><b>Drivetrain</b><div class="s">Robot 2027 · 248 files</div></div><div class="clock">Live · 4 on<br><b class="num">10:42</b></div></div>
+    <div class="now"><span class="k">You are editing</span><span>Gear_32T · v12 · saved 2 min ago</span><span class="act">Release</span></div>
+    <div class="queue"><span><b>12 updates</b> waiting from Bob, Mia, Sam</span><span>Housing_Left is a private draft</span><span class="go">Get all</span></div>
+    <div class="ctl"><div class="search">${I.search('#9a9ca3')}Find a part</div>
+      <div class="tabs"><span class="on">All 248</span><span>Locked 7</span><span>Updates</span><span>Open</span></div></div>
+    <div class="colhead"><span>Part</span><span>Ver</span><span>By</span><span title="Locked">L</span><span title="Update">U</span><span title="Notes">N</span></div>
+    <div class="sheet">
+      <div class="rake">Drivetrain <span class="c">248</span></div>
+      <div class="rake lo">Gearbox <span class="c">42 · 1 locked</span></div>
+      ${gearbox.map(tr).join('')}
+      <div class="tr indent"><span class="nm" style="color:#9a9ca3">33 more in Gearbox</span></div>
+      ${rest.map((r) => `<div class="rake lo" style="margin-top:8px">${r.n.replace(/_/g, ' ')} <span class="c">${r.count}${r.locked ? " · " + r.locked + " locked" : ""}</span></div>`).join('')}
+    </div>
+    <div class="key"><span>${sq(true, true)} Teammate</span><span style="color:#f2f1ec">${sq(true)}</span><span style="margin-left:-7px">Yes</span><span>${sq(false)} No</span><span style="margin-left:auto">L lock · U update · N notes</span></div>
+    <div class="sel-act"><span class="pri">Release</span><span>History</span><span>Notes</span><span>More</span></div>
+    <div class="log"><div><span class="num">10:41</span>Bob saved Input_Shaft v7</div><div><span class="num">10:30</span>Sam: check the bolt pattern</div></div>
+  </div>`;
+}
+const d = new URLSearchParams(location.search).get('d') || 'T';
+document.getElementById('root').innerHTML = { T, L, R }[d]();
+</script>
+</body>
+</html>

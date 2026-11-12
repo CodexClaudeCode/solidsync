@@ -1,96 +1,98 @@
-# Renders the SolidSync panel outside SOLIDWORKS with live server data and saves preview.png next to this script.
-# Usage: powershell -ExecutionPolicy Bypass -File preview.ps1 <serverUrl>    (key read from ..\server\teamkey.txt)
+# Renders the SolidSync panel outside SOLIDWORKS with live server data and saves preview*.png next to this script.
+# Usage: powershell -ExecutionPolicy Bypass -File preview.ps1 <serverUrl>    (sign-up code read from ..\server\teamkey.txt)
+# Test data only: copies of the test parts in ..\test-project, renamed, in ..\test-preview (never the user's real files).
 param([string]$Url)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Path (Join-Path $PSScriptRoot 'bin\SolidSync.Addin.dll')
 $key = (Get-Content (Join-Path $PSScriptRoot '..\server\teamkey.txt') -Raw).Trim()
-$dir = (New-Item -ItemType Directory -Force (Join-Path $PSScriptRoot '..\test-preview')).FullName
-function Cfg($user) {
-  $c = New-Object SolidSync.Config; $c.ServerUrl = $Url; $c.ProjectId = 'demo'; $c.LocalFolder = $dir
+$src = Join-Path $PSScriptRoot '..\test-project'
+$dir = Join-Path $PSScriptRoot '..\test-preview'
+Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue   # a fresh copy each run, so the server and folder agree
+$dir = (New-Item -ItemType Directory -Force $dir).FullName
+$gearbox = 'Input_Shaft','Gear_32T','Gear_48T','Housing_Left','Housing_Right','Bearing_6204','Bearing_6205','Oil_Seal_35','Spacer_10mm'
+foreach ($n in $gearbox) { Copy-Item (Join-Path $src ($(if ($n -like 'Housing*' -or $n -like 'Spacer*') { 'Plate' } else { 'Axle' }) + '.SLDPRT')) (Join-Path $dir "$n.SLDPRT") }
+Copy-Item (Join-Path $src 'Axle.SLDPRT') (Join-Path $dir 'Motor_Mount.SLDPRT')
+Copy-Item (Join-Path $src 'Plate.SLDPRT') (Join-Path $dir 'Bumper_Front.SLDPRT')
+Copy-Item (Join-Path $src 'Plate.SLDPRT') (Join-Path $dir 'Sensor_Bracket.SLDPRT')
+Copy-Item (Join-Path $src 'test-projectRobot.SLDASM') (Join-Path $dir 'Drivetrain.SLDASM')
+Copy-Item (Join-Path $src 'test-projectRobot.SLDASM') (Join-Path $dir 'Gearbox.SLDASM')
+Get-ChildItem $dir -File | ForEach-Object { $_.IsReadOnly = $false }
+
+function Cfg($user, $project) {
+  $c = New-Object SolidSync.Config; $c.ServerUrl = $Url; $c.ProjectId = $project; $c.LocalFolder = $dir; $c.AutoReleaseMinutes = 0
   $mail = "$user@preview.test"; $pw = 'preview-pass-123'
   if ($user -eq 'Bob') { $mail = 'bob@dev.test'; $pw = 'dev-account-pass-1' }   # the dev helper's account
   try { $r = [SolidSync.Api]::Auth($Url, $false, $mail, $pw, $null, $null) } catch { $r = [SolidSync.Api]::Auth($Url, $true, $mail, $pw, $user, $key) }
   $c.Token = $r['token']; $c.UserName = $r['name']; $c.Email = $mail; $c
 }
-
-$bob = New-Object SolidSync.Api (Cfg 'Bob')
-try { $null = $bob.CreateProject('demo', $null, $null) } catch { }   # unencrypted test project, if the server was wiped
-$engine = New-Object SolidSync.SyncEngine (Cfg 'Preview')
-$engine.Start()
-Start-Sleep 4
-# Put the test assembly on the server (copy from the test folder; SOLIDWORKS isn't needed for the preview).
-$asm = Join-Path $PSScriptRoot '..\test-project\test-projectRobot.SLDASM'
-if ((Test-Path $asm) -and -not (Test-Path (Join-Path $dir 'test-projectRobot.SLDASM'))) {
-  Copy-Item $asm $dir
-}
-$engine.RequestUploadNew(); Start-Sleep 4   # also re-uploads after the server was wiped
-$null = $engine.TryLock((Join-Path $dir 'Axle.SLDPRT'))
-try { $null = $bob.Lock('Plate.SLDPRT', 0) } catch { }
-$bobOpen = New-Object 'System.Collections.Generic.List[string]'; $bobOpen.Add('Axle.SLDPRT'); $bobOpen.Add('Plate.SLDPRT')
-$null = $bob.Heartbeat($bobOpen)
-$null = $engine.StartDraft('Axle.SLDPRT')
-$null = $engine.AddComment('Plate.SLDPRT', 'Check the hole spacing')
-$engine.Note('Bob updated Axle.SLDPRT (v5)')
-$engine.Note('Bob started editing Plate.SLDPRT')
+$proj = 'preview-' + (Get-Date -Format 'HHmmss')
+$bobCfg = Cfg 'Bob' $proj
+$bob = New-Object SolidSync.Api $bobCfg
+$null = $bob.CreateProject($proj, [NullString]::Value, [NullString]::Value)
+$engine = New-Object SolidSync.SyncEngine (Cfg 'Preview' $proj)
+$engine.Start(); Start-Sleep 3
+$engine.RequestUploadNew(); Start-Sleep 6
+$full = { param($n) Join-Path $dir $n }
+# your bench: editing Gear_32T, a private draft of Housing_Left
+$null = $engine.TryLock((& $full 'Gear_32T.SLDPRT'))
+$null = $engine.TryLock((& $full 'Housing_Left.SLDPRT')); $null = $engine.StartDraft('Housing_Left.SLDPRT')
+# teammates: Bob edits Input_Shaft and Motor_Mount, has Housing_Right open, left a note, and saved a newer Gear_48T (held back by Pause)
+try { $null = $bob.Lock('Input_Shaft.SLDPRT', 0); $null = $bob.Lock('Motor_Mount.SLDPRT', 0) } catch { }
+$open = New-Object 'System.Collections.Generic.List[string]'; $open.Add('Housing_Right.SLDPRT'); $open.Add('Input_Shaft.SLDPRT')
+$null = $bob.Heartbeat($open)
+$bob.AddComment('Housing_Left.SLDPRT', 'Q2hlY2sgdGhlIGJvbHQgcGF0dGVybg==', (New-Object 'System.Collections.Generic.List[string]'))
+$engine.Paused = $true
+$bytes = [IO.File]::ReadAllBytes((& $full 'Gear_48T.SLDPRT')) + [byte[]](1,2,3)
+$null = $bob.Upload('Gear_48T.SLDPRT', $bytes, 1, [NullString]::Value)
+$engine.Note('Bob saved Input_Shaft (v2)')
+$engine.Note('Bob left a note on Housing_Left')
 $engine.RequestSync(); Start-Sleep 3
 
 $form = New-Object System.Windows.Forms.Form
 $form.FormBorderStyle = 'None'; $form.StartPosition = 'Manual'; $form.Location = New-Object System.Drawing.Point(40, 40)
-$form.ClientSize = New-Object System.Drawing.Size(340, 900); $form.TopMost = $true; $form.ShowInTaskbar = $false
+$form.ClientSize = New-Object System.Drawing.Size(340, 940); $form.TopMost = $true; $form.ShowInTaskbar = $false
 $ctl = [SolidSync.TaskPaneControl]::new([SolidSync.SwAddin]$null)
 $ctl.Dock = 'Fill'; $form.Controls.Add($ctl)
-$ctl.GetType().GetField('tourSeen', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($ctl, $true)   # no auto-tour in plain shots
-# Stand-in for SOLIDWORKS' dependency lookup: the assembly uses Axle + Plate, plus a made-up part outside the project folder.
-$ctl.DependencyProvider = [Func[string, System.Collections.Generic.List[string]]] {
-  param($full)
-  $l = New-Object 'System.Collections.Generic.List[string]'
-  if ($full -like '*.SLDASM') { $l.Add((Join-Path $dir 'Axle.SLDPRT')); $l.Add('D:\Old parts\Spacer.SLDPRT') }
-  return ,$l
-}
-$form.Show(); [System.Windows.Forms.Application]::DoEvents()
-$ctl.RefreshFrom($engine); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400; [System.Windows.Forms.Application]::DoEvents()
-$r = $ctl.RectangleToScreen($ctl.ClientRectangle)
-$bmp = New-Object System.Drawing.Bitmap $r.Width, $r.Height
-$g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size)
-$out = Join-Path $PSScriptRoot 'preview.png'; $bmp.Save($out)
-# second shot: the "Other parts" tab
-function Find($c, $name) { foreach ($k in $c.Controls) { if ($k.GetType().Name -eq $name) { return $k }; $f = Find $k $name; if ($f) { return $f } } }
-$tabsCtl = Find $ctl 'GlassTabs'
-if ($tabsCtl) {
-  $tabsCtl.GetType().GetProperty('Selected').SetValue($tabsCtl, 1)
-  [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 300; [System.Windows.Forms.Application]::DoEvents()
-  $g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save((Join-Path $PSScriptRoot 'preview-2.png'))
-  $tabsCtl.GetType().GetProperty('Selected').SetValue($tabsCtl, 0)
-}
-# third shot: a part is open in SOLIDWORKS ("Open now"); fourth: searching
 $bf = [Reflection.BindingFlags]'NonPublic,Instance'
 $t = $ctl.GetType()
-$t.GetField('activeRel', $bf).SetValue($ctl, 'Axle.SLDPRT')
-$open = New-Object 'System.Collections.Generic.List[string]'; $open.Add('Axle.SLDPRT'); $open.Add('test-projectRobot.SLDASM')
-$t.GetField('openRels', $bf).SetValue($ctl, $open)
-$ctl.RefreshFrom($engine); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 300; [System.Windows.Forms.Application]::DoEvents()
-$g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save((Join-Path $PSScriptRoot 'preview-3.png'))
+$t.GetField('tourSeen', $bf).SetValue($ctl, $true)   # no auto-tour in plain shots
+# Stand-in for SOLIDWORKS' dependency lookup: Drivetrain holds Gearbox and three parts; Gearbox holds nine parts.
+Add-Type -ReferencedAssemblies System.Core 'using System; using System.Collections.Generic; using System.IO; public static class Deps {
+  public static string Dir; public static string[] Gear;
+  public static List<string> Of(string full) { var l = new List<string>(); var n = Path.GetFileName(full);
+    if (n == "Drivetrain.SLDASM") { l.Add(Path.Combine(Dir, "Gearbox.SLDASM")); l.Add(Path.Combine(Dir, "Motor_Mount.SLDPRT")); l.Add(Path.Combine(Dir, "Bumper_Front.SLDPRT")); l.Add(@"D:\Old parts\Wheel_Hub.SLDPRT"); }
+    if (n == "Gearbox.SLDASM") foreach (var g in Gear) l.Add(Path.Combine(Dir, g + ".SLDPRT"));
+    if (n == "test-projectRobot.SLDASM") { l.Add(Path.Combine(Dir, "Axle.SLDPRT")); }
+    return l; } }'
+[Deps]::Dir = $dir; [Deps]::Gear = $gearbox
+$ctl.DependencyProvider = [Delegate]::CreateDelegate([Func[string, System.Collections.Generic.List[string]]], [Deps].GetMethod('Of'))
+$form.Show(); [System.Windows.Forms.Application]::DoEvents()
+$t.GetField('activeRel', $bf).SetValue($ctl, 'Housing_Right.SLDPRT')
+$openNow = New-Object 'System.Collections.Generic.List[string]'; $openNow.Add('Gear_32T.SLDPRT'); $openNow.Add('Housing_Right.SLDPRT'); $openNow.Add('Drivetrain.SLDASM')
+$t.GetField('openRels', $bf).SetValue($ctl, $openNow)
+$ctl.RefreshFrom($engine)
+$lb = $t.GetField('files', $bf).GetValue($ctl)
+for ($i = 0; $i -lt $lb.Items.Count; $i++) { if ($lb.Items[$i].Rel -eq 'Gear_32T.SLDPRT') { $lb.SelectedIndex = $i } }
+$lb.TopIndex = 0
+for ($i = 0; $i -lt 8; $i++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400; $ctl.RefreshFrom($engine) }   # let thumbnails arrive
+$r = $ctl.RectangleToScreen($ctl.ClientRectangle)
+$bmp = New-Object System.Drawing.Bitmap $r.Width, $r.Height
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+function Shot($name) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 300; [System.Windows.Forms.Application]::DoEvents()
+  $g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save((Join-Path $PSScriptRoot $name)) }
+Shot 'preview.png'
+# second: searching across the whole tree
+function Find($c, $name) { foreach ($k in $c.Controls) { if ($k.GetType().Name -eq $name) { return $k }; $f = Find $k $name; if ($f) { return $f } } }
 $s = Find $ctl 'GlassSearch'
-$box = $s.GetType().GetField('box', $bf).GetValue($s); $box.Text = 'pla'
-[System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 300; [System.Windows.Forms.Application]::DoEvents()
-$g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save((Join-Path $PSScriptRoot 'preview-4.png'))
-# fifth shot: Plate is open but Bob is editing it ("Ask to release"), a nudge banner, and Bob showing as having Axle open
-$box.Text = ''
-$t.GetField('activeRel', $bf).SetValue($ctl, 'Plate.SLDPRT')
-$ctl.RefreshFrom($engine); $ctl.ShowAlert('nudge', 'Axle.SLDPRT', 'Bob')
-[System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400; [System.Windows.Forms.Application]::DoEvents()
-$g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save((Join-Path $PSScriptRoot 'preview-5.png'))
-# sixth shot: guided tour, step 2 (hide the Axle part first so the Hidden tab has something)
-$ctl.GetType().GetMethod('SetHidden', $bf).Invoke($ctl, @('Axle.SLDPRT', $true))
-$tabsCtl.GetType().GetProperty('Selected').SetValue($tabsCtl, 2)
-$ctl.StartTour(); $ctl.GetType().GetMethod('ShowStep', $bf).Invoke($ctl, @(1))
-[System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400; [System.Windows.Forms.Application]::DoEvents()
-$g.CopyFromScreen($r.Location, [System.Drawing.Point]::Empty, $r.Size); $bmp.Save((Join-Path $PSScriptRoot 'preview-6.png'))
-$ctl.GetType().GetMethod('SetHidden', $bf).Invoke($ctl, @('Axle.SLDPRT', $false))
+$box = $s.GetType().GetField('box', $bf).GetValue($s); $box.Visible = $true; $box.Text = 'hous'
+Shot 'preview-2.png'
+$box.Text = ''; $box.Visible = $false
+# third: a teammate nudges you
+$ctl.ShowAlert('nudge', 'Gear_32T.SLDPRT', 'Bob')
+Shot 'preview-3.png'
 $form.Close()
 
-try { $bob.Unlock('Plate.SLDPRT') } catch { }
-$engine.ReleaseWhenSynced((Join-Path $dir 'Axle.SLDPRT')); Start-Sleep 2
+try { $bob.Unlock('Input_Shaft.SLDPRT'); $bob.Unlock('Motor_Mount.SLDPRT') } catch { }
 $engine.Stop()
-"saved $out"
+"saved $(Join-Path $PSScriptRoot 'preview.png')"
