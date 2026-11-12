@@ -1,3 +1,7 @@
+
+
+https://github.com/user-attachments/assets/4e0a7828-3936-43fe-aff4-659a31651f5e
+
 # SolidSync
 
 ![SolidSync how-to](docs/SolidSync-how-to.gif)
