@@ -298,6 +298,26 @@ namespace SolidSync
         }
     }
 
+    // ListBox that paints itself into a back buffer, so refreshes and scrolling don't flicker.
+    class BufferedList : ListBox
+    {
+        public BufferedList()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            using (var b = new SolidBrush(BackColor)) e.Graphics.FillRectangle(b, e.ClipRectangle);
+            for (var i = 0; i < Items.Count; i++)
+            {
+                var r = GetItemRectangle(i);
+                if (r.Bottom < e.ClipRectangle.Top) continue;
+                if (r.Top > e.ClipRectangle.Bottom) break;
+                OnDrawItem(new DrawItemEventArgs(e.Graphics, Font, r, i, SelectedIndices.Contains(i) ? DrawItemState.Selected : DrawItemState.Default, ForeColor, BackColor));
+            }
+        }
+    }
+
     // A rounded glass card; children sit inside its padding.
     class GlassPanel : Panel
     {

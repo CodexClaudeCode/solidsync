@@ -17,7 +17,7 @@ if /i "%1"=="/u" (
 rem RegAsm can write a .reg file without admin rights; point it at your own part of the registry instead of the machine's.
 "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\RegAsm.exe" /codebase /regfile:"%TEMP%\solidsync-user.reg" "%~dp0SolidSync.Addin.dll" >nul
 if errorlevel 1 (echo Could not read SolidSync.Addin.dll. & pause & exit /b 1)
-powershell -NoProfile -Command "(Get-Content -Raw '%TEMP%\solidsync-user.reg') -replace 'HKEY_CLASSES_ROOT\\','HKEY_CURRENT_USER\Software\Classes\' | Set-Content -Encoding Unicode '%TEMP%\solidsync-user.reg'"
+powershell -NoProfile -Command "(Get-Content -Raw '%TEMP%\solidsync-user.reg') -replace 'HKEY_CLASSES_ROOT\\','HKEY_CURRENT_USER\Software\Classes\' -replace '^REGEDIT4','Windows Registry Editor Version 5.00' | Set-Content -Encoding Unicode '%TEMP%\solidsync-user.reg'"
 reg import "%TEMP%\solidsync-user.reg" >nul 2>&1 || (echo Registering failed. & pause & exit /b 1)
 del "%TEMP%\solidsync-user.reg"
 reg add "HKCU\Software\SolidWorks\Addins\%GUID%" /ve /t REG_DWORD /d 0 /f >nul

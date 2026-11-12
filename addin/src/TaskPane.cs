@@ -54,7 +54,7 @@ namespace SolidSync
         List<string> openRels = new List<string>();
         string activeRel;
         bool selectActive;
-        readonly ListBox files = new ListBox { Dock = DockStyle.Fill, DrawMode = DrawMode.OwnerDrawVariable, BorderStyle = BorderStyle.None,
+        readonly BufferedList files = new BufferedList { Dock = DockStyle.Fill, DrawMode = DrawMode.OwnerDrawVariable, BorderStyle = BorderStyle.None,
             IntegralHeight = false, BackColor = Theme.Card, AccessibleName = "Project files" };
         readonly Label empty = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Theme.Muted,
             BackColor = Theme.Card, Padding = new Padding(20) };
@@ -821,8 +821,18 @@ namespace SolidSync
             activity.EndUpdate();
         }
 
+        string rowSig = "";
+        string RowSig(FileRow r)
+        {
+            var f = r.F;
+            return string.Join("|", r.Kind, r.Rel, r.Name, r.Depth, r.State, r.Have, r.Expanded, r.Children, r.Locked, r.IsOpen, r.Bin, r.Parent, r.Section,
+                f == null ? "" : f.Version + "/" + f.LockedBy + "/" + f.Notes + "/" + string.Join(",", f.OpenBy),
+                r.Rel != null && last != null && last.IsDraft(r.Rel));
+        }
+
         void SetStatus(Color dot, string text)
         {
+            if (header.StatusDot == dot && header.StatusText == text) return;
             header.StatusDot = dot;
             header.StatusText = text;
             header.Invalidate();
@@ -844,6 +854,7 @@ namespace SolidSync
             work.Height = work.WantedHeight;
             SetStatus(Theme.Red, "Not set up: " + problem);
             files.Items.Clear();
+            rowSig = "";
             tabs.Counts[0] = tabs.Counts[1] = tabs.Counts[2] = 0;
             tabs.Invalidate();
             empty.Text = "Connect to your team\n\nOpen Settings and enter the server address and team key your admin gave you.";
@@ -859,7 +870,8 @@ namespace SolidSync
             me = e.Cfg.UserName;
             header.Project = e.Cfg.ProjectId;
             header.Me = me;
-            header.Online = e.Online().OrderBy(n => n == me ? 0 : 1).ToList();
+            var onlineNow = e.Online().OrderBy(n => n == me ? 0 : 1).ToList();
+            if (!onlineNow.SequenceEqual(header.Online) || header.Project != e.Cfg.ProjectId) { header.Online = onlineNow; header.Project = e.Cfg.ProjectId; header.Invalidate(); }
             var online = e.Online().Count;
             navTeam.Badge = e.Paused ? "Paused" : e.Connected ? (online <= 1 ? "Live" : "Live · " + online + " online") : "Offline";
             navTeam.BadgeLive = e.Connected && !e.Paused;
@@ -887,13 +899,19 @@ namespace SolidSync
             var selected = files.SelectedItem as FileRow;
             var selKey = selected == null ? null : selected.Rel + "|" + selected.Depth;
             var top = files.TopIndex;
-            files.BeginUpdate();
-            files.Items.Clear();
-            foreach (var r in rows) files.Items.Add(r);
-            var again = rows.FindIndex(r => r.Rel + "|" + r.Depth == selKey);
-            if (again >= 0) files.SelectedIndex = again;
-            if (top < files.Items.Count) files.TopIndex = top;
-            files.EndUpdate();
+            // Rebuild only if something visible changed; refreshes fire on every heartbeat and used to repaint everything each time.
+            var sig = string.Join(";", rows.Select(RowSig));
+            if (sig != rowSig)
+            {
+                rowSig = sig;
+                files.BeginUpdate();
+                files.Items.Clear();
+                foreach (var r in rows) files.Items.Add(r);
+                var again = rows.FindIndex(r => r.Rel + "|" + r.Depth == selKey);
+                if (again >= 0) files.SelectedIndex = again;
+                if (top < files.Items.Count) files.TopIndex = top;
+                files.EndUpdate();
+            }
             if (selectActive && !search.HasFocus)
             {
                 var ai = activeRel == null ? -1 : rows.FindIndex(r => r.Kind == "file" && string.Equals(r.Rel, activeRel, StringComparison.OrdinalIgnoreCase));
@@ -909,8 +927,12 @@ namespace SolidSync
                 : "Nothing hidden\n\nSelect a file and click Hide (or press Delete) to tuck it away here.";
             if (e.Files().Count == 0 && tabs.Selected != 2) empty.Text = "No files yet\n\nSave SOLIDWORKS files into\n" + e.Cfg.LocalFolder + "\nor click Upload new.";
             if (q.Length > 0) empty.Text = "No files match “" + q + "”";
-            empty.Visible = rows.Count == 0;
-            if (empty.Visible) empty.BringToFront(); else files.BringToFront();
+            if (empty.Visible != (rows.Count == 0))
+            {
+                empty.Visible = rows.Count == 0;
+                if (empty.Visible) empty.BringToFront(); else files.BringToFront();
+            }
+            else if (empty.Visible) empty.Invalidate();
             SetActivity(e.Notes());
             UpdateButtons();
         }
