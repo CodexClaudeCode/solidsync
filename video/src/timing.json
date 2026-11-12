@@ -1,0 +1,49 @@
+{
+  "fps": 30,
+  "scenes": [
+    {
+      "sec": 11.15,
+      "audio": "audio/line1.mp3"
+    },
+    {
+      "sec": 8.92,
+      "audio": "audio/seg01.mp3"
+    },
+    {
+      "sec": 5.14,
+      "audio": "audio/seg02.mp3"
+    },
+    {
+      "sec": 13.67,
+      "audio": "audio/seg03.mp3"
+    },
+    {
+      "sec": 6.07,
+      "audio": "audio/seg04.mp3"
+    },
+    {
+      "sec": 11.16,
+      "audio": "audio/seg05.mp3"
+    },
+    {
+      "sec": 6.4,
+      "audio": "audio/seg06.mp3"
+    },
+    {
+      "sec": 6.59,
+      "audio": "audio/seg07.mp3"
+    },
+    {
+      "sec": 7.79,
+      "audio": "audio/seg08.mp3"
+    },
+    {
+      "sec": 8.17,
+      "audio": "audio/seg09.mp3"
+    },
+    {
+      "sec": 7.13,
+      "audio": "audio/seg10.mp3"
+    }
+  ]
+}

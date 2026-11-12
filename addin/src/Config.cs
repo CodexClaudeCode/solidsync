@@ -8,8 +8,12 @@ namespace SolidSync
 {
     // Saved to %APPDATA%\SolidSync\config.json. Passwords are never stored: the sign-in session token and the
     // project password are encrypted with Windows DPAPI (readable only by this Windows user on this PC).
+    // What this PC remembers about a project, so switching back later needs no questions (password stays DPAPI-encrypted).
+    public class SavedProject { public string Id = "", Folder = "", PasswordProtected = ""; }
+
     public class Config
     {
+        public System.Collections.Generic.List<SavedProject> Saved = new System.Collections.Generic.List<SavedProject>();
         public string ServerUrl = "http://localhost:8080";
         public string Email = "";
         public string UserName = "";           // the account's display name (set by the server at sign-in)
@@ -37,6 +41,17 @@ namespace SolidSync
         public string Token { get { return Unprotect(TokenProtected); } set { TokenProtected = Protect(value); } }
         [ScriptIgnore]
         public string ProjectPassword { get { return Unprotect(ProjectPasswordProtected); } set { ProjectPasswordProtected = Protect(value); } }
+
+        public SavedProject FindSaved(string id) { return Saved.Find(p => p.Id == id); }
+
+        // Store the current project's folder and password under its id.
+        public void Remember()
+        {
+            if (string.IsNullOrEmpty(ProjectId)) return;
+            var s = FindSaved(ProjectId);
+            if (s == null) Saved.Add(s = new SavedProject { Id = ProjectId });
+            s.Folder = LocalFolder; s.PasswordProtected = ProjectPasswordProtected;
+        }
 
         static string FilePath { get { return Path.Combine(Util.AppDir, "config.json"); } }
 
