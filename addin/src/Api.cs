@@ -83,6 +83,14 @@ namespace SolidSync
             return SendJson(r, body);
         }
 
+        public List<string> ListProjects()
+        {
+            var r = SendJson(Req("GET", Root), null);
+            var ids = new List<string>();
+            foreach (var p in (System.Collections.IEnumerable)r["projects"]) ids.Add((string)((Dictionary<string, object>)p)["id"]);
+            return ids;
+        }
+
         public Dictionary<string, object> CreateProject(string id, string salt, string check)
         {
             return SendJson(Req("POST", Root), new Dictionary<string, object> { { "id", id }, { "salt", salt }, { "check", check } });

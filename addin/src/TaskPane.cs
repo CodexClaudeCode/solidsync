@@ -29,7 +29,7 @@ namespace SolidSync
         public Func<string, List<string>> DependencyProvider; // full path -> referenced full paths (set by the add-in)
         readonly SwAddin addin;
         readonly Header header = new Header();
-        readonly GlassTabs tabs = new GlassTabs("Assemblies", "Other", "Hidden") { Dock = DockStyle.Top };
+        readonly GlassTabs tabs = new GlassTabs("Assemblies", "Other", "Hidden", "Projects") { Dock = DockStyle.Top };
         // files this user tucked away (their own list, per project; everything still syncs)
         readonly HashSet<string> hidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string hiddenFor;
@@ -54,7 +54,7 @@ namespace SolidSync
         List<string> openRels = new List<string>();
         string activeRel;
         bool selectActive;
-        readonly ListBox files = new ListBox { Dock = DockStyle.Fill, DrawMode = DrawMode.OwnerDrawVariable, BorderStyle = BorderStyle.None,
+        readonly BufferedList files = new BufferedList { Dock = DockStyle.Fill, DrawMode = DrawMode.OwnerDrawVariable, BorderStyle = BorderStyle.None,
             IntegralHeight = false, BackColor = Theme.Card, AccessibleName = "Project files" };
         readonly Label empty = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Theme.Muted,
             BackColor = Theme.Card, Padding = new Padding(20) };
@@ -140,11 +140,11 @@ namespace SolidSync
 
             // files card: tabs + list
             var filesCard = new GlassPanel { Dock = DockStyle.Fill, Padding = new Padding(10, 10, 10, 8), Radius = 14 };
-            tabs.SelectedChanged += (s, e) => { if (last != null) RefreshFrom(last); };
+            tabs.SelectedChanged += (s, e) => { if (last != null) { if (tabs.Selected == 3) LoadProjects(last); RefreshFrom(last); } };
             files.MeasureItem += (s, e) =>
             {
                 var row = e.Index >= 0 && e.Index < files.Items.Count ? files.Items[e.Index] as FileRow : null;
-                e.ItemHeight = row == null ? 28 : row.Kind == "section" ? 26 : row.Kind == "more" ? 24 : 28;
+                e.ItemHeight = row == null ? 28 : row.Kind == "section" ? 26 : row.Kind == "more" ? 24 : row.Kind == "project" || row.Kind == "newproject" ? 36 : 28;
             };
             files.DrawItem += DrawFile;
             files.HandleCreated += (s, e) => { try { SetWindowTheme(files.Handle, "DarkMode_Explorer", null); } catch (Exception) { } }; // dark scrollbar (Windows 10 1809+)
@@ -166,6 +166,7 @@ namespace SolidSync
                 if (i < 0) return;
                 var row = files.Items[i] as FileRow;
                 if (row != null && row.Kind == "more") { showAll.Add(row.Rel); if (last != null) RefreshFrom(last); return; }
+                if (row != null && e.Button == MouseButtons.Left && (row.Kind == "project" || row.Kind == "newproject")) { BeginInvoke(new Action(() => ProjectClick(row))); return; }
                 if (row != null && row.Expandable && (e.X < Indent(row) + 34 || e.X > files.ClientSize.Width - 80)) { Toggle(row); return; }
                 if (e.Button == MouseButtons.Right) files.SelectedIndex = i;
             };
@@ -591,6 +592,32 @@ namespace SolidSync
                 TextRenderer.DrawText(g, "Show more", Theme.Small, new Rectangle(x0 + 44, r.Y, r.Width, r.Height), Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
                 return;
             }
+            if (row.Kind == "project" || row.Kind == "newproject")
+            {
+                var pt = new RectangleF(x0 + 2, r.Y + 1, r.Right - x0 - 4, r.Height - 2);
+                var pcy = r.Y + r.Height / 2;
+                if (selected) { Theme.Fill(g, pt, 8, Theme.BlueSoft); Theme.Stroke(g, pt, 8, Theme.BlueEdge); }
+                else if (e.Index == hover) Theme.Fill(g, pt, 8, Theme.Hover);
+                if (row.Kind == "newproject")
+                {
+                    using (var p = Theme.IconPen(Theme.Muted, 1.6f)) { g.DrawLine(p, x0 + 16, pcy - 6, x0 + 16, pcy + 6); g.DrawLine(p, x0 + 10, pcy, x0 + 22, pcy); }
+                    TextRenderer.DrawText(g, "New project", Theme.Body, new Rectangle(x0 + 34, r.Y, r.Width - 60, r.Height), Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                    return;
+                }
+                Theme.Folder(g, new RectangleF(x0 + 8, pcy - 8, 16, 16), Theme.Text);
+                var pe = r.Right - 12;
+                if (row.State == "current") pe = Theme.Tag(g, "OPEN", pe, pcy, Theme.Blue, false) - 8;
+                else if (row.State == "none")
+                {
+                    var hint = "needs setup";
+                    var hw = TextRenderer.MeasureText(g, hint, Theme.Small, Size.Empty, TextFormatFlags.NoPadding).Width;
+                    TextRenderer.DrawText(g, hint, Theme.Small, new Rectangle(pe - hw, r.Y, hw + 2, r.Height), Theme.Faint, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                    pe -= hw + 8;
+                }
+                TextRenderer.DrawText(g, row.Name, row.State == "current" ? Theme.Bold : Theme.Body, new Rectangle(x0 + 34, r.Y, Math.Max(0, pe - x0 - 34), r.Height), Theme.Text,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                return;
+            }
             var cy = r.Y + r.Height / 2;
             var ext = Path.GetExtension(row.Name).ToLowerInvariant();
             var stem = Path.GetFileNameWithoutExtension(row.Name);
@@ -821,8 +848,18 @@ namespace SolidSync
             activity.EndUpdate();
         }
 
+        string rowSig = "";
+        string RowSig(FileRow r)
+        {
+            var f = r.F;
+            return string.Join("|", r.Kind, r.Rel, r.Name, r.Depth, r.State, r.Have, r.Expanded, r.Children, r.Locked, r.IsOpen, r.Bin, r.Parent, r.Section,
+                f == null ? "" : f.Version + "/" + f.LockedBy + "/" + f.Notes + "/" + string.Join(",", f.OpenBy),
+                r.Rel != null && last != null && last.IsDraft(r.Rel));
+        }
+
         void SetStatus(Color dot, string text)
         {
+            if (header.StatusDot == dot && header.StatusText == text) return;
             header.StatusDot = dot;
             header.StatusText = text;
             header.Invalidate();
@@ -844,7 +881,8 @@ namespace SolidSync
             work.Height = work.WantedHeight;
             SetStatus(Theme.Red, "Not set up: " + problem);
             files.Items.Clear();
-            tabs.Counts[0] = tabs.Counts[1] = tabs.Counts[2] = 0;
+            rowSig = "";
+            tabs.Counts[0] = tabs.Counts[1] = tabs.Counts[2] = tabs.Counts[3] = 0;
             tabs.Invalidate();
             empty.Text = "Connect to your team\n\nOpen Settings and enter the server address and team key your admin gave you.";
             empty.Visible = true;
@@ -859,7 +897,8 @@ namespace SolidSync
             me = e.Cfg.UserName;
             header.Project = e.Cfg.ProjectId;
             header.Me = me;
-            header.Online = e.Online().OrderBy(n => n == me ? 0 : 1).ToList();
+            var onlineNow = e.Online().OrderBy(n => n == me ? 0 : 1).ToList();
+            if (!onlineNow.SequenceEqual(header.Online) || header.Project != e.Cfg.ProjectId) { header.Online = onlineNow; header.Project = e.Cfg.ProjectId; header.Invalidate(); }
             var online = e.Online().Count;
             navTeam.Badge = e.Paused ? "Paused" : e.Connected ? (online <= 1 ? "Live" : "Live · " + online + " online") : "Offline";
             navTeam.BadgeLive = e.Connected && !e.Paused;
@@ -871,9 +910,11 @@ namespace SolidSync
             tabs.Counts[0] = both[0].Count(r => r.Kind == "file" && r.Depth == 0);
             tabs.Counts[1] = both[1].Count;
             tabs.Counts[2] = both[2].Count;
+            var projRows = ProjectRows(e);
+            tabs.Counts[3] = projRows.Count - 1;
             tabs.Invalidate();
             var q = search.Query;
-            var rows = q.Length > 0 ? SearchRows(e, q) : both[tabs.Selected];
+            var rows = tabs.Selected == 3 ? projRows : q.Length > 0 ? SearchRows(e, q) : both[tabs.Selected];
             foreach (var r in both[0].Concat(both[1]).Concat(rows))
                 r.IsOpen = r.Rel != null && openRels.Contains(r.Rel, StringComparer.OrdinalIgnoreCase);
 
@@ -887,13 +928,19 @@ namespace SolidSync
             var selected = files.SelectedItem as FileRow;
             var selKey = selected == null ? null : selected.Rel + "|" + selected.Depth;
             var top = files.TopIndex;
-            files.BeginUpdate();
-            files.Items.Clear();
-            foreach (var r in rows) files.Items.Add(r);
-            var again = rows.FindIndex(r => r.Rel + "|" + r.Depth == selKey);
-            if (again >= 0) files.SelectedIndex = again;
-            if (top < files.Items.Count) files.TopIndex = top;
-            files.EndUpdate();
+            // Rebuild only if something visible changed; refreshes fire on every heartbeat and used to repaint everything each time.
+            var sig = string.Join(";", rows.Select(RowSig));
+            if (sig != rowSig)
+            {
+                rowSig = sig;
+                files.BeginUpdate();
+                files.Items.Clear();
+                foreach (var r in rows) files.Items.Add(r);
+                var again = rows.FindIndex(r => r.Rel + "|" + r.Depth == selKey);
+                if (again >= 0) files.SelectedIndex = again;
+                files.EndUpdate();
+                if (top < files.Items.Count) files.TopIndex = top; // after EndUpdate, or the update's own scroll-to-selection wins
+            }
             if (selectActive && !search.HasFocus)
             {
                 var ai = activeRel == null ? -1 : rows.FindIndex(r => r.Kind == "file" && string.Equals(r.Rel, activeRel, StringComparison.OrdinalIgnoreCase));
@@ -907,10 +954,14 @@ namespace SolidSync
                 : tabs.Selected == 1
                 ? "Every part is used by an assembly.\n\nParts that aren't in any assembly show up here."
                 : "Nothing hidden\n\nSelect a file and click Hide (or press Delete) to tuck it away here.";
-            if (e.Files().Count == 0 && tabs.Selected != 2) empty.Text = "No files yet\n\nSave SOLIDWORKS files into\n" + e.Cfg.LocalFolder + "\nor click Upload new.";
+            if (e.Files().Count == 0 && tabs.Selected != 2 && tabs.Selected != 3) empty.Text = "No files yet\n\nSave SOLIDWORKS files into\n" + e.Cfg.LocalFolder + "\nor click Upload new.";
             if (q.Length > 0) empty.Text = "No files match “" + q + "”";
-            empty.Visible = rows.Count == 0;
-            if (empty.Visible) empty.BringToFront(); else files.BringToFront();
+            if (empty.Visible != (rows.Count == 0))
+            {
+                empty.Visible = rows.Count == 0;
+                if (empty.Visible) empty.BringToFront(); else files.BringToFront();
+            }
+            else if (empty.Visible) empty.Invalidate();
             SetActivity(e.Notes());
             UpdateButtons();
         }
@@ -1375,16 +1426,86 @@ namespace SolidSync
             using (var form = new SettingsForm(cfg))
             {
                 if (form.ShowDialog(this) != DialogResult.OK) return;
-                cfg.Save();
-                Cursor = Cursors.WaitCursor;
-                try
-                {
-                    addin.StopEngine();
-                    if (cfg.Problem == null) EnsureProject(cfg);
-                    addin.StartEngine();
-                }
-                finally { Cursor = Cursors.Default; }
+                cfg.Remember();
+                ApplyConfig(cfg);
             }
+        }
+
+        // Save the config and restart sync on it (creating the project on the server if it's new).
+        void ApplyConfig(Config cfg)
+        {
+            cfg.Save();
+            Cursor = Cursors.WaitCursor;
+            try
+            {
+                addin.StopEngine();
+                if (cfg.Problem == null) EnsureProject(cfg);
+                addin.StartEngine();
+            }
+            finally { Cursor = Cursors.Default; }
+        }
+
+        // ---------------- projects tab
+
+        List<string> projectIds = new List<string>();
+        bool projectsLoading;
+
+        // The server's project list, fetched off the UI thread.
+        void LoadProjects(SyncEngine e)
+        {
+            if (projectsLoading) return;
+            projectsLoading = true;
+            var cfg = e.Cfg;
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                List<string> ids = null;
+                try { ids = new Api(cfg).ListProjects(); } catch (Exception ex) { Util.Log("project list failed: " + ex.Message); }
+                Post(() => { projectsLoading = false; if (ids != null) { projectIds = ids; if (last != null) RefreshFrom(last); } });
+            });
+        }
+
+        // Every project the server has or this PC remembers, the open one first, then "New project".
+        List<FileRow> ProjectRows(SyncEngine e)
+        {
+            var cur = e.Cfg.ProjectId;
+            var saved = e.Cfg.Saved ?? new List<SavedProject>();
+            var ids = projectIds.Concat(saved.Select(s => s.Id)).Concat(new[] { cur }).Where(i => !string.IsNullOrEmpty(i))
+                .Distinct().OrderBy(i => i == cur ? 0 : 1).ThenBy(i => i).ToList();
+            var rows = ids.Select(i => new FileRow { Kind = "project", Name = i, State = i == cur ? "current" : saved.Any(s => s.Id == i && s.PasswordProtected != "") ? "saved" : "none" }).ToList();
+            rows.Add(new FileRow { Kind = "newproject", Name = "New project" });
+            return rows;
+        }
+
+        void ProjectClick(FileRow row)
+        {
+            if (addin == null) return;
+            if (row.Kind == "newproject") { OpenProject(null); return; }
+            if (row.State != "current") OpenProject(row.Name);
+        }
+
+        // Switch to a project (null = make a new one). A project this PC remembers opens straight away; otherwise ask for its password and folder.
+        void OpenProject(string id)
+        {
+            var cfg = Config.Load();
+            var parent = string.IsNullOrEmpty(cfg.LocalFolder) ? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+                : (Path.GetDirectoryName(cfg.LocalFolder.TrimEnd('\\', '/')) ?? cfg.LocalFolder);
+            var s = id == null ? null : cfg.FindSaved(id);
+            string folder, pass = null;
+            if (s != null && s.PasswordProtected != "" && Directory.Exists(s.Folder)) folder = s.Folder;
+            else
+                using (var f = new ProjectForm(id, parent))
+                {
+                    if (f.ShowDialog(this) != DialogResult.OK) return;
+                    id = f.ProjectId; folder = f.Folder; pass = f.Password;
+                }
+            cfg.Remember(); // the project we're leaving
+            cfg.ProjectId = id;
+            cfg.LocalFolder = folder;
+            if (pass != null) cfg.ProjectPassword = pass; else cfg.ProjectPasswordProtected = s.PasswordProtected;
+            cfg.Remember();
+            ApplyConfig(cfg);
+            tabs.Selected = 0;
+            if (last != null) RefreshFrom(last);
         }
 
         void EnsureProject(Config cfg)

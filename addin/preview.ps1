@@ -89,6 +89,11 @@ $s = Find $ctl 'GlassSearch'
 $box = $s.GetType().GetField('box', $bf).GetValue($s); $box.Visible = $true; $box.Text = 'hous'
 Shot 'preview-2.png'
 $box.Text = ''; $box.Visible = $false
+# the Projects tab
+$tb = $t.GetField('tabs', $bf).GetValue($ctl); $tb.Selected = 3
+for ($i = 0; $i -lt 12; $i++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 250 }
+Shot 'preview-4.png'
+$tb.Selected = 0
 # third: a teammate nudges you (the search above cleared the selection, so pick Gear_32T again)
 for ($i = 0; $i -lt $lb.Items.Count; $i++) { if ($lb.Items[$i].Rel -eq 'Gear_32T.SLDPRT') { $lb.SelectedIndex = $i } }
 $ctl.ShowAlert('nudge', 'Gear_32T.SLDPRT', 'Bob')

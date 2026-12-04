@@ -20,3 +20,8 @@ addin/dist/
 *.dll
 *.zip
 addin/preview*.png
+
+# video project: output and the linked libraries are rebuildable
+video/out/
+video/node_modules
+SolidSync-how-to.mp4

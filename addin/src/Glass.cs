@@ -298,6 +298,26 @@ namespace SolidSync
         }
     }
 
+    // ListBox that paints itself into a back buffer, so refreshes and scrolling don't flicker.
+    class BufferedList : ListBox
+    {
+        public BufferedList()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            using (var b = new SolidBrush(BackColor)) e.Graphics.FillRectangle(b, e.ClipRectangle);
+            for (var i = 0; i < Items.Count; i++)
+            {
+                var r = GetItemRectangle(i);
+                if (r.Bottom < e.ClipRectangle.Top) continue;
+                if (r.Top > e.ClipRectangle.Bottom) break;
+                OnDrawItem(new DrawItemEventArgs(e.Graphics, Font, r, i, SelectedIndices.Contains(i) ? DrawItemState.Selected : DrawItemState.Default, ForeColor, BackColor));
+            }
+        }
+    }
+
     // A rounded glass card; children sit inside its padding.
     class GlassPanel : Panel
     {
@@ -459,7 +479,7 @@ namespace SolidSync
             Cursor = Cursors.Hand;
             TabStop = true;
             Height = 32;
-            Font = Theme.Bold;
+            Font = new Font("Segoe UI Semibold", 9f);
         }
         RectangleF Seg(int i) { var w = (Width - 6f) / Tabs.Count; return new RectangleF(3 + i * w, 3, w, Height - 6); }
         protected override void OnMouseDown(MouseEventArgs e)
@@ -490,10 +510,10 @@ namespace SolidSync
                 var label = Tabs[i];
                 var count = Counts[i].ToString();
                 var lw = TextRenderer.MeasureText(g, label, Font, Size.Empty, TextFormatFlags.NoPadding).Width;
-                var cw = TextRenderer.MeasureText(g, count, Theme.Body, Size.Empty, TextFormatFlags.NoPadding).Width;
+                var cw = TextRenderer.MeasureText(g, count, Theme.Small, Size.Empty, TextFormatFlags.NoPadding).Width;
                 var x = (int)(s.X + (s.Width - lw - cw - 5) / 2);
                 TextRenderer.DrawText(g, label, Font, new Rectangle(x, 0, lw + 2, Height), on ? Theme.Text : Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-                TextRenderer.DrawText(g, count, Theme.Body, new Rectangle(x + lw + 5, 0, cw + 2, Height), Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g, count, Theme.Small, new Rectangle(x + lw + 5, 0, cw + 2, Height), Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }
         }
     }
